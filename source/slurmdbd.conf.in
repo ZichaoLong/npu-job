@@ -1,0 +1,12 @@
+AuthType=auth/munge
+DbdHost=@NODE@
+DbdAddr=127.0.0.1
+DbdPort=6819
+CommunicationParameters=JobLoopback
+SlurmUser=slurm
+StorageType=accounting_storage/mysql
+StorageHost=localhost
+StorageUser=slurm
+StorageLoc=@CLUSTER@_slurm_acct
+PidFile=/run/slurmdbd/slurmdbd.pid
+PrivateData=jobs

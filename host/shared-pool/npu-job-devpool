@@ -1,0 +1,242 @@
+#!/usr/bin/python3 -I
+"""Shared development resource pool. Run as root in the host namespaces."""
+import argparse
+import ctypes
+import grp
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import select
+import socket
+import struct
+import sys
+import time
+
+GIB = 1024 ** 3
+policy = json.loads(Path("/etc/npu-job-host/pool.json").read_text())
+if (any(type(policy[k]) is not int for k in ("hard_gib", "warning_gib"))
+        or not 0 < policy["warning_gib"] < policy["hard_gib"]
+        or not isinstance(policy["reserved_cpus"], list)
+        or any(type(cpu) is not int or cpu < 0 for cpu in policy["reserved_cpus"])):
+    raise ValueError("invalid CPU or memory policy in /etc/npu-job-host/pool.json")
+HARD = policy["hard_gib"] * GIB
+WARNING = policy["warning_gib"] * GIB
+RESERVED = set(policy["reserved_cpus"])
+MEM = Path("/sys/fs/cgroup/memory")
+CPU = Path("/sys/fs/cgroup/cpuset")
+POOL = MEM / "user.slice"
+CPUS = CPU / "npu-job-dev"
+STATE = Path("/run/npu-job-devpool")
+USER_SLICE = re.compile(r"^/user\.slice/user-(\d+)\.slice(?:/|$)")
+
+def cat(path):
+    return path.read_text().strip()
+
+def numbers(spec):
+    result = set()
+    for part in spec.split(","):
+        a, _, b = part.partition("-")
+        result.update(range(int(a), int(b or a) + 1))
+    return result
+
+def ranges(values):
+    runs = []
+    for value in sorted(values):
+        if runs and runs[-1][-1] + 1 == value:
+            runs[-1][-1] = value
+        else:
+            runs.append([value, value])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+def setup():
+    online = numbers(cat(CPU / "cpuset.effective_cpus"))
+    if not RESERVED <= online:
+        raise ValueError("reserved CPUs are outside the online CPU set")
+    allowed = online - RESERVED
+    if not allowed:
+        raise RuntimeError("no development CPUs available")
+    CPUS.mkdir(exist_ok=True)
+    (CPUS / "cpuset.mems").write_text(cat(CPU / "cpuset.effective_mems"))
+    (CPUS / "cpuset.cpus").write_text(ranges(allowed))
+    print("CPUs", cat(CPUS / "cpuset.effective_cpus"), "NUMA", cat(CPUS / "cpuset.effective_mems"))
+
+def hold_cpuset():
+    # systemd may trim empty v1 groups when units are released or reloaded.
+    setup()
+    (CPUS / "cgroup.procs").write_text("0")
+    address = os.environ["NOTIFY_SOCKET"]
+    if address.startswith("@"):
+        address = chr(0) + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(b"READY=1", address)
+    os.execv("/usr/bin/sleep", ["sleep", "infinity"])
+
+def groups(proc):
+    return {c: path for _, c, path in (line.split(":", 2) for line in cat(proc / "cgroup").splitlines())}
+
+def within(path, root):
+    return path == root or path.startswith(root + "/")
+
+def dev_ids():
+    group = grp.getgrnam("devusers")
+    members = {user.pw_name: user.pw_uid for user in pwd.getpwall()
+               if user.pw_gid == group.gr_gid or user.pw_name in group.gr_mem}
+    mapped = []
+    subuid = Path("/etc/subuid")
+    for line in (subuid.read_text().splitlines() if subuid.is_file() else []):
+        fields = line.split(":")
+        if len(fields) == 3 and fields[0] in members:
+            start, size = map(int, fields[1:])
+            mapped.append(range(start, start + size))
+    return set(members.values()), mapped
+
+def identify(proc, paths, uids, subuids):
+    match = USER_SLICE.match(paths.get("name=systemd", ""))
+    if match and int(match[1]) in uids:
+        return "dev"
+    # /proc/<pid> ownership can change when a process is not dumpable.
+    for line in (proc / "status").read_text().splitlines():
+        if line.startswith("Uid:"):
+            ids = {int(v) for v in line.split()[1:4]}
+            if ids & uids or any(uid in r for uid in ids for r in subuids):
+                return "dev"
+            if ids == {0} and within(paths.get("memory", ""), "/user.slice/user-0.slice"):
+                return "root-old-login"
+            break
+    return None
+
+def place(proc, kind, paths, allowed, apply):
+    pid = int(proc.name)
+    mem = paths.get("memory", "")
+    cpu = paths.get("cpuset", "")
+    if kind == "root-old-login":
+        if apply:
+            (MEM / "system.slice/cgroup.procs").write_text(str(pid))
+        return ["old-root-memory"]
+    fixes = []
+    if not within(mem, "/user.slice"):
+        fixes.append("memory")
+        if apply:
+            (POOL / "cgroup.procs").write_text(str(pid))
+    if not within(cpu, "/npu-job-dev"):
+        fixes.append("cpuset")
+        affinities = {}
+        for task in (proc / "task").iterdir():
+            try:
+                mask = os.sched_getaffinity(int(task.name))
+            except ProcessLookupError:
+                continue
+            if not (mask & allowed):
+                raise RuntimeError(f"PID {pid} TID {task.name} exclusively pinned to {ranges(mask)}")
+            if not allowed.issubset(mask):
+                affinities[int(task.name)] = mask & allowed
+        if apply:
+            (CPUS / "cgroup.procs").write_text(str(pid))
+            for tid, mask in affinities.items():
+                try:
+                    os.sched_setaffinity(tid, mask)
+                except ProcessLookupError:
+                    pass
+    return fixes
+
+def placements(apply=False):
+    uids, subuids = dev_ids()
+    allowed = numbers(cat(CPUS / "cpuset.effective_cpus"))
+    counts, fixes, errors = {}, [], []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            paths = groups(proc)
+            kind = identify(proc, paths, uids, subuids)
+            if kind:
+                counts[kind] = counts.get(kind, 0) + 1
+                needed = place(proc, kind, paths, allowed, apply)
+                if needed:
+                    fixes.append([int(proc.name), kind, needed])
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except (OSError, RuntimeError) as e:
+            errors.append([int(proc.name), str(e)])
+    return {"accounts": len(uids), "count": counts, "changed" if apply else "pending": fixes,
+            "errors": errors}
+
+def audit(apply=False):
+    report = placements(apply)
+    print(json.dumps(report))
+    return int(bool(report["errors"] or report.get("pending")))
+
+def sample():
+    available = next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
+                     if line.startswith("MemAvailable:"))
+    oom = dict(line.split() for line in cat(POOL / "memory.oom_control").splitlines())
+    return {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "used": int(cat(POOL / "memory.usage_in_bytes")),
+            "limit": int(cat(POOL / "memory.limit_in_bytes")), "warning": WARNING,
+            "mem_available": available, "limit_hits": int(cat(POOL / "memory.failcnt")),
+            "oom_kills": int(oom.get("oom_kill", 0)), "cpus": cat(CPUS / "cpuset.effective_cpus"),
+            "mems": cat(CPUS / "cpuset.effective_mems"), "panic_on_oom": int(cat(Path("/proc/sys/vm/panic_on_oom")))}
+
+def monitor():
+    # On the legacy controller thresholds and OOM are kernel eventfd notifications.
+    lib = ctypes.CDLL(None, use_errno=True)
+    poller = select.poll()
+    labels = {}
+    subscriptions = []
+    for metric, threshold, name in (("memory.usage_in_bytes", str(WARNING), "threshold"),
+                                    ("memory.oom_control", "", "oom")):
+        event = lib.eventfd(0, os.O_CLOEXEC | os.O_NONBLOCK)
+        if event < 0:
+            e = ctypes.get_errno()
+            raise OSError(e, os.strerror(e))
+        fd = os.open(POOL / metric, os.O_RDONLY | os.O_CLOEXEC)
+        subscriptions.append(fd)
+        (POOL / "cgroup.event_control").write_text(f"{event} {fd} {threshold}".strip())
+        labels[event] = name
+        poller.register(event, select.POLLIN)
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    events = {}
+    last_log = 0.0
+    prev = None
+    last_audit = None
+    while True:
+        s = sample()
+        if last_audit is None or time.monotonic() - last_audit >= 900:
+            report = placements()
+            if report["pending"] or report["errors"]:
+                print("<4>development placement audit " + json.dumps(report), flush=True)
+            last_audit = time.monotonic()
+        key = (s["used"] >= WARNING, s["oom_kills"], s["limit_hits"], s["limit"], s["panic_on_oom"])
+        priority = 4 if key[0] or events or s["limit"] != HARD or s["panic_on_oom"] else 6
+        if events or key != prev or time.monotonic() - last_log >= 900:
+            print(f"<{priority}>development pool " + json.dumps({"events": events, **s}), flush=True)
+            last_log = time.monotonic()
+        tmp = STATE / "latest.tmp"
+        tmp.write_text(json.dumps(s) + "\n")
+        tmp.replace(STATE / "latest.json")
+        prev = key
+        events = {}
+        for fd, bits in poller.poll(60000):
+            if bits & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                raise RuntimeError("memory controller event subscription closed")
+            events[labels[fd]] = struct.unpack("=Q", os.read(fd, 8))[0]
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("setup", "hold", "audit", "reconcile", "status", "monitor"))
+    action = parser.parse_args().action
+    if action == "setup":
+        setup()
+    elif action == "hold":
+        hold_cpuset()
+    elif action == "monitor":
+        monitor()
+    elif action == "status":
+        s = sample()
+        for key in ("used", "limit", "warning", "mem_available"):
+            s[key + "_gib"] = round(s[key] / GIB, 2)
+        s["cpu_count"] = len(numbers(s["cpus"]))
+        print(json.dumps(s, indent=2))
+    else:
+        sys.exit(audit(action == "reconcile"))

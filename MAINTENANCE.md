@@ -1,0 +1,29 @@
+# 开发、发布和核对部署
+
+修改策略时先在设计第一层写清要改善的偏好或公平性，再核对第二层的规则、代码与可重复用例。发布版本位于 `source/bundle/layout.py`，队列返回的策略版本位于 `source/common.py`。每次部署单独登记源码提交、产品标签、发行包 SHA-256、profile 和已执行的验收。
+
+| 改动范围 | 实现 | 核对入口 |
+|---|---|---|
+| 个人保障、计时、卡时、回收、回填与交互顺序 | `source/policy.py`、`service.py` | `source/tests/` 中的策略用例、队列参照与周回放 |
+| 作业授权、执行、回收回执 | Lua 提交钩子、控制器补丁、`site_grant.h`、`task_npu_job.c`、`node.py` | 隔离安装验证、真实设备验收、`npu-job admin audit` |
+| 驱动清单、应用编号、设备 ACL | `source/adapters/cann.py`、任务插件、`host/devices/`、udev 模板 | 对照每个逻辑 ID、进程归属及核准作业步能打开的设备 |
+| 用户入口 | `source/cli.py`、`source/web/`、`manuals/user.md`、`host/login/` | `npu-job show JOBID`、HTTP 队列、两种交互终端 |
+| 布局与生命周期 | `source/bundle/`、`source/packaging/`、`host/shared-pool/` | `npu-job-site inventory`、`verify`、隔离退役后的 ACL 与数据库 |
+
+在仓库根执行策略回归和固定种子的周回放。周回放输出到指定目录，可更改 `--devices` 比较容量对等待与利用率的影响。
+
+```bash
+python3 -B tools/test-policy.py
+python3 -B source/tests/week.py /tmp/npu-job-week --devices 8
+python3 -B source/tests/audit_week.py /tmp/npu-job-week
+python3 -B source/bundle/build.py dist
+```
+
+解包后，在适配的测试系统中以 root 分别运行以下命令。用例使用独立的进程、网络、挂载、cgroup 和数据库，运行真正的 Slurm 服务。设备文件是合成的，服务启动由测试程序代理。物理计算与通信、驱动释放和宿主 PAM/systemd 启动须在目标硬件另行验收。
+
+```bash
+NPU_TEST_RESOURCES=host NPU_TEST_DEVICES=32 bash qualification/live-role.sh launch "$PWD"
+NPU_TEST_RESOURCES=shared bash qualification/live-role.sh launch "$PWD"
+```
+
+更新发布时核对可信标签、原生输入哈希、ABI 及安装器支持的源版本。保存用户准入、账本和退役清单。运行服务只加载管理员安装的发行文件。 [原生构建](artifacts/README.md) · [设备验收](manuals/verification.md)

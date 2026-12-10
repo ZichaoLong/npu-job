@@ -1,0 +1,18 @@
+[Unit]
+Description=NPU job dashboard (read-only)
+After=network.target npu-job-scheduler.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/web/server.py
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

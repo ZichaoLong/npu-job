@@ -1,0 +1,12 @@
+[Unit]
+Description=NPU compute-node job deadlines
+Before=slurmd.service npu-job-scheduler.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/node.py watch
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

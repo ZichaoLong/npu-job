@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish aggregate NPU driver metrics for npu-job
+After=npu-job-scheduler.service
+ConditionPathIsDirectory=/run/npu-job-scheduler
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/telemetry.py
+TimeoutStartSec=16
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/npu-job-scheduler
+NoNewPrivileges=yes

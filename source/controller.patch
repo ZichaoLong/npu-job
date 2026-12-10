@@ -1,0 +1,20 @@
+--- a/src/slurmctld/node_scheduler.c
++++ b/src/slurmctld/node_scheduler.c
+@@ -2517,6 +2517,17 @@
+ 	xassert(job_ptr);
+ 	xassert(job_ptr->magic == JOB_MAGIC);
+ 
++	/* This node has one site allocator. A job that has been requeued
++	 * needs a fresh grant even after a controller restart. */
++	if (!test_only) {
++		struct site_grant grant;
++		if (read_site_grant(job_ptr->job_id, &grant) ||
++		    grant.uid != job_ptr->user_id || grant.restart != job_ptr->restart_cnt ||
++		    !matches_site_devices(job_ptr->tres_per_node, grant.mask) ||
++		    grant.expires < now)
++			return ESLURM_NODES_BUSY;
++	}
++
+ 	/*
+ 	 * The call path from _get_req_features() (called later in this
+ 	 * function) can eventually call _resolve_shared_status(). This latter

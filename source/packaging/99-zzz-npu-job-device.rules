@@ -1,0 +1,3 @@
+# Empty NSS group. Credential added in validated Slurm tasks only.
+SUBSYSTEM=="devdrv-class", KERNEL=="davinci[0-9]*", ACTION=="add|change", RUN+="/usr/bin/setfacl -m g:npu-job-device:rw- $devnode"
+KERNEL=="davinci_manager|devmm_svm|hisi_hdc", ACTION=="add|change", RUN+="/usr/bin/setfacl -m g:npu-job-device:rw- $devnode"

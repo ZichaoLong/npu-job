@@ -1,0 +1,105 @@
+-- Server gate shared by sbatch, salloc and srun. User-controlled text never names a file.
+local base = "/var/lib/npu-job-scheduler/admission/"
+local capacity = @CAPACITY@
+local interactive_seconds = @INTERACTIVE_SECONDS@
+local partition_name = "@CLUSTER@"
+local qos = {["primary-wait"]={1,"wait"}, ["primary-preempt"]={1,"preempt"}, priority={2,"preempt"}, standard={3,"preempt"}}
+
+local function line(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local value = f:read("*l")
+    f:close()
+    return value
+end
+local function reject(message)
+    slurm.log_user(message)
+    return slurm.ERROR
+end
+local function read_gres(s)
+    local n, mask = 0, 0
+    for token in string.gmatch(s or "", "[^,]+") do
+        token = token:gsub("^gres[/:]", "")
+        local id = token:match("^npu:id(%d%d):1$")
+        local any = token:match("^npu:(%d+)$")
+        if id and tonumber(id)<capacity then
+            local bit = 2^tonumber(id)
+            if mask % (2*bit) >= bit then return nil end
+            mask=mask+bit
+            n=n+1
+        elseif any and mask==0 and n==0 then
+            n=tonumber(any)
+        else return nil end
+    end
+    if n<1 or n>capacity then return nil end
+    if mask~=0 then
+        local cnt=0
+        for i=0,capacity-1 do if math.floor(mask/(2^i))%2==1 then cnt=cnt+1 end end
+        if cnt~=n then return nil end
+    end
+    return n,mask
+end
+
+function slurm_job_submit(d, partitions, submit_uid)
+    if line(base.."maintenance") then return reject("维护快照期间暂停提交 / maintenance snapshot") end
+    local uid=d.user_id
+    local policy=line(base..string.format("user-%d",uid))
+    if not policy then return reject("当前账户尚未开放 NPU 调度 / account not enrolled") end
+    local tier, elevated, opened=policy:match("^(%d) (%d) (%d)$")
+    if not tier then return reject("Invalid site account record") end
+    tier=tonumber(tier)
+    local ticket, opts=(d.comment or ""):match("^as1:([%x%-]+):([%w,%-]+)$")
+    local ticket_path=nil
+    if opened ~= "1" and submit_uid ~= 0 then
+        if not ticket or #ticket ~= 48 or not ticket:match("^%x+$") then
+            return reject("当前仅接受管理员登记的验收作业 / controlled tests only")
+        end
+        ticket_path=base..string.format("tickets/%d-%s",uid,ticket)
+        local until_s=line(ticket_path)
+        if not tonumber(until_s) or tonumber(until_s)<os.time() then return reject("Test ticket expired") end
+    end
+    local q=d.qos or "standard"
+    local qr=qos[q]
+    if not qr or (qr[1]<tier and elevated~="1") then
+        return reject("未获准使用这一档 / QoS not granted")
+    end
+    local n,mask=read_gres(d.tres_per_node)
+    if not n then return reject("Use --gres=npu:N or a list of typed host devices") end
+    local backfill, hard, kind
+    if opts then backfill,hard,kind=opts:match("^([01]),(%-?%d+),([bi])$") end
+    if opts and not backfill then return reject("Invalid job options") end
+    backfill = backfill or "1"
+    local native = tonumber(d.time_limit)
+    hard = tonumber(hard) or -1
+    if native and native>0 and native<4294967294 then
+        hard = hard < 0 and native*60 or math.min(hard,native*60)
+    end
+    if hard == 0 or hard < -1 then return reject("Invalid time budget") end
+    kind = d.script and "b" or "i"
+    if kind == "i" then
+        for id, job in pairs(slurm.jobs or {}) do
+            if job.user_id == uid and job.partition == partition_name.."-interactive"
+                and job.job_state % 256 <= 2 then
+                return reject("已有未结束交互作业 "..id.."，可用 npu-job show "..id.." 查看")
+            end
+        end
+    end
+    if kind=="i" then hard=hard<0 and interactive_seconds or math.min(hard,interactive_seconds) end
+    local user_hold=d.priority==0 and 1 or 0
+    if d.shared==0 or (d.reservation and d.reservation~="") or (d.tres_per_socket or ""):find("npu") or (d.tres_per_task or ""):find("npu") then
+        return reject("当前共享节点按每节点 NPU 分配 / use per-node GRES on this shared node")
+    end
+    d.priority=0
+    d.qos=q
+    d.partition=kind=="i" and partition_name.."-interactive" or partition_name
+    d.account="shared"
+    d.requeue=kind=="b" and 1 or 0
+    d.comment=string.format("as1,%d,%s,%d,%d,%.0f,%s,%s,%d,%.0f",qr[1],qr[2],n,mask,hard,backfill,kind,user_hold,tonumber(d.begin_time) or 0)
+    if ticket_path and not os.remove(ticket_path) then return reject("Test ticket already consumed") end
+    return slurm.SUCCESS
+end
+
+function slurm_job_modify(d, job, partitions, uid)
+    if uid==0 then return slurm.SUCCESS end
+    return reject("资源变更由站点调度器处理 / use the site job controls")
+end

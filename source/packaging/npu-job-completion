@@ -1,0 +1,22 @@
+_npu_job_complete() {
+    local word="${COMP_WORDS[COMP_CWORD]}" prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local action="${COMP_WORDS[1]}"
+    if (( COMP_CWORD == 1 )); then
+        COMPREPLY=( $(compgen -W 'submit connect status queue show devices policy prefer hold resume cancel admin --help' -- "$word") )
+    elif [[ $prev == --qos ]]; then
+        COMPREPLY=( $(compgen -W 'standard priority primary-wait primary-preempt' -- "$word") )
+    elif [[ $action == admin && $COMP_CWORD == 2 ]]; then
+        COMPREPLY=( $(compgen -W 'accounts audit status report pause resume drain undrain enroll open close grant revoke preview recall backup restore' -- "$word") )
+    elif [[ ( $action == connect || $action == prefer ) && $COMP_CWORD == 2 && $word != -* ]]; then
+        local jobs
+        jobs=$(npu-job queue --json 2>/dev/null | /usr/bin/python3 -c 'import json,os,sys; print(" ".join(j["key"] for j in json.load(sys.stdin)["jobs"] if j["uid"]==os.getuid() and (j["state"]=="running" if sys.argv[1]=="connect" else j["tier"]!=1)))' "$action" 2>/dev/null)
+        COMPREPLY=( $(compgen -W "$jobs" -- "$word") )
+    elif [[ $word == -* ]]; then
+        case "$action" in
+            submit) COMPREPLY=( $(compgen -W '--interactive --shell -n --npus --device-ids --qos --time --no-backfill --help --' -- "$word") );;
+            connect) COMPREPLY=( $(compgen -W '--node --help --' -- "$word") );;
+            queue|status|show) COMPREPLY=( $(compgen -W '--json --help' -- "$word") ); [[ $action == queue ]] && COMPREPLY+=( $(compgen -W '--watch' -- "$word") );;
+        esac
+    fi
+}
+complete -o default -F _npu_job_complete npu-job

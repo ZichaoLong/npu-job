@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh aggregate NPU hardware data
+
+[Timer]
+OnBootSec=15
+OnUnitInactiveSec=30
+AccuracySec=2
+
+[Install]
+WantedBy=timers.target

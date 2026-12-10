@@ -1,0 +1,15 @@
+[Unit]
+Description=Prepare CPU allocation for NPU Job development accounts
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=user.slice systemd-user-sessions.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=notify
+Restart=on-failure
+RestartSec=2s
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/npu-job-host/npu-job-devpool hold
+
+[Install]
+WantedBy=sysinit.target

@@ -1,0 +1,8 @@
+{
+  "reserved_cpus": [
+    0,
+    32
+  ],
+  "hard_gib": 192,
+  "warning_gib": 176
+}

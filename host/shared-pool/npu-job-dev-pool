@@ -1,0 +1,5 @@
+#%PAM-1.0
+# Session placement for normal development accounts. No authentication hooks.
+session [success=ignore auth_err=1 default=die] pam_succeed_if.so quiet user ingroup devusers
+session required pam_npu_job_devpool.so
+session optional pam_permit.so

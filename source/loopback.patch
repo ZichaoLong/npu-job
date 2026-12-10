@@ -1,0 +1,13 @@
+--- a/src/common/slurm_protocol_api.c
++++ b/src/common/slurm_protocol_api.c
+@@ -2968,7 +2968,9 @@
+ 		else
+ 			var = "NoInAddrAny";
+ 
+-		if (xstrcasestr(slurm_conf.comm_params, var)) {
++		if (xstrcasestr(slurm_conf.comm_params, "JobLoopback")) {
++			slurm_set_addr(&s_addr, port, "127.0.0.1");
++		} else if (xstrcasestr(slurm_conf.comm_params, var)) {
+ 			char host[HOST_NAME_MAX];
+ 
+ 			if (!gethostname(host, HOST_NAME_MAX)) {

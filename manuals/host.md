@@ -1,0 +1,75 @@
+# 新机准备与主机资源
+
+## 基础环境
+
+计算节点使用 HCE 2.0 aarch64、Python 3.9+、systemd、CANN 兼容驱动及 cgroup v1 的 devices、freezer 控制器。核对 `hostname -s`、`lscpu -e=CPU,NODE,CORE`、`free -m`、`npu-smi info` 和 `/dev/davinci*`。按设备和 CPU 清单填写 profile。站点 `npu_smi` 支持绝对路径。RealMemory 以 MiB 填写，安装器会用 `slurmd -C` 复查。
+
+从 HCE 签名仓库准备 ACL 工具、MUNGE、MariaDB 服务和 RPM 运行依赖。新机示例在 root 下执行，沿用现有 MUNGE 密钥或现有数据库时保留它们的身份与数据。MariaDB 需允许数据库所在主机的 root 通过 Unix socket 管理本站专库。
+
+```bash
+dnf install acl munge mariadb-server
+test -s /etc/munge/munge.key || /usr/sbin/create-munge-key
+systemctl enable --now munge mariadb
+munge -n | unmunge
+mariadb --protocol=socket -e 'SELECT 1'
+rpm -U --test artifacts/slurm-npu-job-25.11.9-1.product.aarch64.rpm
+```
+
+RPM 测试会列出仍需安装的发行版依赖；由目标机的签名仓库提供。Slurm 和站点组件交给发行包的 `npu-job-site install` 管理。MariaDB 的网络监听和 MUNGE 密钥分发由主机管理员设置。
+
+## 作业外设备访问
+
+新机管理员在 profile 的 `direct_owners` 明确列出可直用 Device 的普通用户，空数组代表普通账户全部经调度。名单中的用户也须列入 `owners`，并已存在于系统中。Slurm 内临时获得主用 QoS 的用户仍按作业授权。基础 udev 规则由主机持有，站点再增加仅供获配作业使用的空组 ACL。作业间按 Device 隔离。直用进程可能与调度作业共卡。
+
+在相同驱动的新机上，先确认厂商属主和属组 `HwHiAiUser`、设备子系统和控制设备名称。安装发行包前在空闲设备上执行下列步骤。若现场已有规则，先保存并核对其所有者和用途。
+
+```bash
+getfacl -p /dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc > /root/npu-before.acl
+python3 host/devices/render-rule.py /root/npu-job-profile.json > /root/npu-base.rules
+install -m 0644 /root/npu-base.rules /etc/udev/rules.d/99-zz-npu-job-access.rules
+udevadm control --reload
+for node in /dev/davinci[0-9]* /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc; do
+    udevadm trigger --action=change "/sys$(udevadm info -q path -n "$node")"
+done
+udevadm settle
+getfacl -p /dev/davinci0 /dev/davinci_manager
+```
+
+检查普通账户的 SSH、编辑器和用户服务进程的设备权限。正常登录应按基础名单执行，作业步只获配申请的 Device。站点退役会还原安装时的 ACL；若同时退出主机基线，恢复该规则之前的版本、重载 udev，再按 `setfacl --restore=/root/npu-before.acl` 恢复已核对的设备。
+
+## CPU 与主存的两种部署
+
+| site.resource_pool | 调度任务的 CPU 和主存 | 登录进程 |
+|---|---|---|
+| `host` | 沿用宿主对 Slurm 服务和作业进程的原有放置，站点只管理 Device | 遵循主机原有策略 |
+| `shared` | 和开发会话合计进入 `cpuset:/npu-job-dev` 与 `memory:/user.slice` | 主机管理员通过 PAM 和用户服务入口把开发进程放进同一池 |
+
+两种模式都保留设备凭据检查、设备 cgroup 以及 `devices freezer` 的有限服务委托。模式是安装参数。现有节点更换模式时先排空，在维护窗口退役并按新 profile 安装，需要保留的账户及计账数据按管理员手册保存恢复。
+
+### 配置共享开发池
+
+先用 `lscpu -e=CPU,NODE,CORE` 确认 CPU 与 NUMA 的对应关系。按节点预留系统核，按主存容量填写开发池硬上限与告警值。`host/shared-pool/pool.json` 给出示例。创建开发组 `devusers` 并登记开发用户后，再装 cpuset 服务、PAM 模块和内存限制。
+
+```bash
+cd host/shared-pool
+install -d /etc/npu-job-host /usr/local/libexec/npu-job-host /etc/systemd/system/user.slice.d
+install -m 0644 pool.json /etc/npu-job-host/pool.json
+vi /etc/npu-job-host/pool.json
+install -m 0755 npu-job-devpool /usr/local/libexec/npu-job-host/
+install -m 0644 npu-job-dev-cpuset.service npu-job-devpool-monitor.service /etc/systemd/system/
+hard=$(python3 -c 'import json; print(int(json.load(open("/etc/npu-job-host/pool.json"))["hard_gib"]))')
+sed "s/@HARD_GIB@/$hard/g" user.slice.conf > /etc/systemd/system/user.slice.d/75-npu-pool.conf
+gcc -O2 -Wall -fPIC -shared -o /tmp/pam_npu_job_devpool.so pam_npu_job_devpool.c -lpam
+install -m 0755 /tmp/pam_npu_job_devpool.so /usr/lib64/security/
+install -m 0644 npu-job-dev-pool npu-job-dev-service /etc/pam.d/
+systemctl daemon-reload
+systemctl enable --now npu-job-dev-cpuset.service npu-job-devpool-monitor.service
+```
+
+编译 PAM 模块需要 gcc 和 pam-devel。新主机会话栈先备份并留一条独立 root 会话。对照 HCE 的 `password-auth`、`system-auth`、`system-auth-su`、`runuser`，在开发会话放置完成处加入 `session include npu-job-dev-pool`。若要让 root 登录进入系统预留范围，可在实际启用的 `pam_systemd.so` 行前放 `session [success=1 default=ignore] pam_succeed_if.so quiet uid = 0`，并用 `root-user-manager.conf` 作为 `user@0.service.d/` 的服务覆盖。管理员替开发账户启动的系统服务需设置 `Slice=user-<UID>.slice` 和合适的 `PAMName`。上述入口取决于目标机 PAM 栈，逐一核对新登录、root 救援会话及用户服务的 `/proc/PID/cgroup` 和 `Cpus_allowed_list`。
+
+检查 `memory/user.slice/memory.limit_in_bytes` 与填入的硬上限，`cpuset/npu-job-dev/cpuset.cpus` 与预留表，以及 `systemctl show slurmd -p DelegateControllers`。在 cgroup v1 中，用户分配的 tmpfs 页面也可计入内存 cgroup。已有进程与已分配页面需另外核对。核对 `vm.panic_on_oom=0`，使内存超限时由内核在受限组内回收进程。退出主机预留前放宽限制、恢复自己备份的 PAM 栈和服务覆盖，重新验证 root 与开发用户登录，再撤下模块与持有服务。
+
+## 登录提示
+
+在 SSH 登录 shell 和编辑器交互终端实际加载的启动文件中引用[提示脚本](../host/login/npu-job-notice.sh)。脚本从站点配置读取网页端口，展示提交、队列及 SSH 或 VS Code 端口转发方法。每个交互 shell 显示一次。

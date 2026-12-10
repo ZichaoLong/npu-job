@@ -1,0 +1,18 @@
+[Unit]
+Description=NPU site allocation controller
+After=slurmctld.service slurmd.service slurmdbd.service npu-job-watchdog.service
+Wants=slurmctld.service slurmd.service npu-job-watchdog.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/service.py
+WorkingDirectory=/usr/local/lib/npu-job-scheduler
+RuntimeDirectory=npu-job-scheduler
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=2
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>NPU 作业 · 集群概览</title><link rel="stylesheet" href="style.css"><script defer src="web.js"></script></head>
+<body><header><div class="top"><a class="brand" href="#overview"><span class="mark" aria-hidden="true">▦</span>NPU 作业</a><nav aria-label="页面"><a id="tab-overview" href="#overview">集群概览</a><a id="tab-guide" href="#guide">使用手册</a></nav><span id="cluster"></span></div></header>
+<main><section id="overview"><div class="title"><div><p class="eyebrow" id="node">—</p><h1>集群概览</h1></div><div class="fresh"><span id="health" role="status">正在读取</span><time id="stamp"></time></div></div>
+<div class="summary"><article><span>实际持卡</span><strong id="allocated">—</strong><small id="capacity"></small></article><article><span>运行作业</span><strong id="running">—</strong><small id="startingCount"></small></article><article><span>排队作业</span><strong id="waiting">—</strong><small id="restoring"></small></article><article><span>主机可用内存</span><strong id="mem">—</strong><small id="load"></small></article></div>
+<section class="panel"><div class="panelhead"><h2>NPU Device</h2><p id="hardwareTime"></p></div><p class="key"><i class="swatch assigned"></i> 已分配 <i class="swatch available"></i> 可调度 <i class="swatch offline"></i> 维护 <span>显存与进程取自驱动</span></p><div id="devices"></div></section>
+<section class="panel"><div class="panelhead"><h2>作业队列</h2><div class="filters"><label>状态 <select id="state"><option value="">全部</option><option value="active">持卡</option><option value="starting">待节点接单</option><option value="queued">等待</option></select></label><label>查找 <input id="query" type="search" placeholder="用户或 JobID"></label></div></div><div class="scroll"><table><thead><tr><th>JobID</th><th>用户</th><th>QoS</th><th>类型</th><th>状态</th><th>Device</th><th>保障剩余</th><th>排队情况</th></tr></thead><tbody id="jobs"></tbody></table></div><p id="empty"></p><article id="detail" hidden><div class="panelhead"><h3 id="detailTitle"></h3><button id="close" type="button">收起</button></div><dl id="detailFields"></dl></article></section></section>
+<section id="guide" hidden aria-labelledby="guide-title">
+  <h1 id="guide-title">使用手册</h1>
+  <div class="guide">
+    <aside aria-label="手册目录">
+      <a href="#guide-submit">提交和查看</a>
+      <a href="#guide-connect">进入已有作业</a>
+      <a href="#guide-tier">选择作业 QoS</a>
+      <a href="#guide-time">保障与排队</a>
+      <a href="#guide-recovery">抢占与接续</a>
+      <a href="#guide-web">查看网页</a>
+    </aside>
+    <div>
+      <article id="guide-submit">
+        <h2>提交和查看</h2>
+        <p>在登录机上进入项目目录。一张卡指一个逻辑 Device。</p>
+        <h3>脚本作业</h3>
+        <pre><code>npu-job submit -n 2 -- python ./train.py</code></pre>
+        <p>用 <code>-n 2</code> 或 <code>--npus 2</code> 申请两张卡，获配后执行 <code>python ./train.py</code>。</p>
+        <h3>交互作业</h3>
+        <pre><code>npu-job submit --interactive</code></pre>
+        <p>等卡时终端显示 JobID 和等待状态，获配后自动打开 Bash，输入 <code>exit</code> 结束作业。每人同时最多 <span data-rule="interactive_limit">—</span> 份未结束交互，可申请 1–<span data-rule="devices">—</span> 个 Device。争取 <span data-rule="target_minutes">—</span> 分钟内打开 Bash，每次最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
+        <h3>查看排队情况</h3>
+        <pre><code>npu-job status
+npu-job queue --watch
+npu-job show JOBID</code></pre>
+        <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
+      </article>
+      <article id="guide-connect">
+        <h2>进入已有作业</h2>
+        <pre><code>npu-job connect JOBID
+npu-job connect JOBID -- pwd</code></pre>
+        <p>第一条命令在指定作业内新开 Bash。可以输入命令、切换目录，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 中断前台命令，再继续工作。输入 <code>exit</code> 退出这个附加终端，原脚本作业继续。第二条命令执行一次 <code>pwd</code> 后返回。</p>
+        <p>同时持有多份作业时，分别用对应的 JobID 进入。在作业终端运行 <code>npu-job devices</code> 核对本次分配的设备。正在排队或重排的作业须等到获配后才能连接。</p>
+      </article>
+      <article id="guide-tier">
+        <h2>选择作业 QoS（Quality of Service）</h2>
+        <p>提交时可用 <code>--qos</code> 选择自己获准的档位。</p>
+        <dl class="guide-choices">
+          <dt>标准 · 默认</dt><dd><code>--qos standard</code>，同档公平轮转。所有账户省略 <code>--qos</code> 时均使用标准档。</dd>
+          <dt>优先 · 可抢占标准档</dt><dd><code>--qos priority</code>，需要这组卡时可抢占标准档作业。</dd>
+          <dt>主用 · 等空卡</dt><dd><code>--qos primary-wait</code>，享有主用档待遇，等空卡凑齐。</dd>
+          <dt>主用 · 主动抢占</dt><dd><code>--qos primary-preempt</code>，享有主用档待遇，必要时可抢占优先档或标准档作业。若主用等待作业尚未取得整组留位，收回的卡交给发起抢占的作业。</dd>
+        </dl>
+        <pre><code>npu-job submit --qos priority -n 2 -- python ./train.py</code></pre>
+      </article>
+      <article id="guide-time">
+        <h2>保障与排队</h2>
+        <p><b>每人同时一份正式保障</b>，标准档和优先档合计。默认谁先按队序正式拿到卡，就保谁。其余作业可临时用空卡，合计最多运行 <span data-rule="running">—</span> 份，有其他作业按规则需要这些卡时交还。</p>
+        <p>想选下一份，用 <code>npu-job prefer JOBID</code>。作业队列显示“当前保障”和“下轮首选”。本轮余额归原作业，首选按自己的队序和设备条件获配一次后自动清除。</p>
+        <div class="guide-guarantee">
+          <div>
+            <h3>正式拿到卡后，可以连续用多久？</h3>
+            <table class="guide-table">
+              <caption><code>standard</code> 和 <code>priority</code> 各自的每轮同档保障</caption>
+              <thead><tr><th scope="col">申请卡数</th><th scope="col">同档保障</th></tr></thead>
+              <tbody id="guarantees"><tr><td colspan="2">等待本站规则</td></tr></tbody>
+            </table>
+            <p>主用档（<code>primary-wait</code>、<code>primary-preempt</code>）的脚本作业省略 <code>--time</code> 即可不限时运行。各档交互作业最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
+          </div>
+          <div>
+            <h3>什么时候需要交还？</h3>
+            <ul>
+              <li><b>保障期内</b>，同档作业会等。有抢占权的更高档仍可要求交还。</li>
+              <li><b>保障用完</b>，无人需要这组卡时原地续跑。能让另一份同档作业开工时，调度器可通知交还。优先档和标准档均须等主用档释放，标准档也须等优先档释放。</li>
+              <li><b>达到自选时限</b>，作业结束。脚本作业可省略 <code>--time</code>。若填写，按累计持卡时间扣减，排队期间暂停。从节点接单起算能在已知空当内跑完并交卡的作业，可以提前正式获配。</li>
+            </ul>
+          </div>
+        </div>
+        <h3>大作业凑卡时，空卡怎么用？</h3>
+        <ul>
+          <li><b>默认接受回填。</b>前排还在凑卡时，可以先用空卡。临时回填照计卡时，可继续占本人一个计时名额攒队龄，同档保障尚未开始。</li>
+          <li><b>前排需要借卡就能开工时交还。</b>前排能在别的卡上开工，可以继续。正式轮到自己使用手中这组卡时原地转正，从此时起兑现保障。</li>
+          <li>只想等正式轮次，提交时加 <code>--no-backfill</code>。</li>
+        </ul>
+        <h3>同档多人在等时，谁先获得机会？</h3>
+        <p>先兑现正式保障内被高档打断的余额。普通队同时照顾等得久、近期用得少、当前持卡少的人。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>npu-job show JOBID</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
+        <p>脚本作业本轮已能正式开工，才可能为同档交互作业让位。每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多人交互按公平分排，已承诺的整组卡按约兑现。</p>
+        <dl class="guide-limits" id="limits">
+          <div><dt>未结束作业</dt><dd><b id="limit-total">—</b> 份<small>各档的运行和排队合计</small></dd></div>
+          <div><dt>同时运行</dt><dd><b id="limit-running">—</b> 份<small>按作业份数计算</small></dd></div>
+          <div><dt>可积攒队龄</dt><dd><b id="limit-aging">—</b> 份<small>等待、待接单及临时用卡共用计时名额</small></dd></div>
+        </dl>
+        <details class="guide-score"><summary>查看普通队列的排队分</summary>
+          <p><code id="score">等待本站公式</code></p>
+          <dl class="guide-terms">
+            <dt>W</dt><dd>本轮有效等待小时。</dd>
+            <dt>U</dt><dd>本人近期占卡小时，半衰期 <span id="half-life">—</span> 小时。</dd>
+            <dt>C</dt><dd>本人当前持卡数。</dd>
+          </dl>
+        </details>
+      </article>
+      <article id="guide-recovery">
+        <h2>抢占与接续</h2>
+        <p>被抢占且仍有运行时间的脚本作业会自动重新排队。再次获配时，系统沿用原 JobID，在原提交目录执行同一条命令。需要保留进度时，请让这条命令能从最近一次完整检查点继续。</p>
+        <p>Slurm 确认发出 <code>SIGUSR1</code> 后，脚本作业最多有 <span id="save-grace">—</span> 秒保存退出，自己的硬截止更早就按较早者。定期保存的程序可读最近一份完整检查点，无状态作业可直接重跑。单文件检查点写入同目录临时文件，写完再原子改名。</p>
+        <table class="guide-table">
+          <thead><tr><th scope="col">交还设备时</th><th scope="col">接下来怎样排</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">正式保障内被高档打断</th><td>回同档优先恢复队，补足原余额。</td></tr>
+            <tr><th scope="row">正式保障已用完</th><td>回同档普通队，重新积攒本轮有效队龄。</td></tr>
+            <tr><th scope="row">交还临时回填的卡</th><td>保留已积攒的有效队龄，实际卡时照记。</td></tr>
+            <tr><th scope="row">交互作业被抢占</th><td>会话结束，需要时重新申请。</td></tr>
+          </tbody>
+        </table>
+      </article>
+      <article id="guide-web">
+        <h2>查看网页</h2>
+        <pre><code id="tunnel">ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 &lt;user&gt;@&lt;ip&gt;</code></pre>
+        <p>换成自己的登录目标，非 22 端口在 <code>ssh</code> 后加 <code>-p 端口</code>。打开 <code id="local-url">http://127.0.0.1:8788/</code>。</p>
+      </article>
+    </div>
+  </div>
+</section>
+</main>
+<footer><span id="version"></span><span>Slurm · NPU 作业</span></footer></body></html>

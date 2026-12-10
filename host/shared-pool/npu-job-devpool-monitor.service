@@ -1,0 +1,15 @@
+[Unit]
+Description=Watch NPU Job development memory thresholds and OOM events
+Requires=user.slice
+After=user.slice
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/npu-job-host/npu-job-devpool monitor
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+SyslogIdentifier=npu-job-devpool
+
+[Install]
+WantedBy=multi-user.target

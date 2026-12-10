@@ -1,0 +1,525 @@
+#!/usr/bin/python3 -EsB
+"""Install, verify, adopt or withdraw a versioned NPU job site."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+
+RELEASE=Path(__file__).resolve().parent
+SRC=RELEASE/"source"
+sys.path[:0]=[str(RELEASE),str(SRC)]
+import backend
+from common import POLICY_VERSION
+from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
+
+# Future product releases explicitly list compatible product and policy versions.
+SOURCE_POLICIES = {}
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def checksum():
+    checked=set()
+    for line in (RELEASE/"SHA256SUMS").read_text().splitlines():
+        sha,name=line.split("  ",1)
+        p=RELEASE/name
+        if RELEASE not in p.resolve().parents or not p.is_file() or digest(p.read_bytes())!=sha:
+            raise ValueError("release checksum failed: "+name)
+        checked.add(name)
+    if {str(p.relative_to(RELEASE)) for p in RELEASE.rglob("*") if p.is_file() and p!=RELEASE/"SHA256SUMS"}!=checked:
+        raise ValueError("release contains unlisted or missing files")
+    rpm=RELEASE/"artifacts"/(RPM_NAME+".rpm")
+    if digest(rpm.read_bytes())!=RPM_SHA: raise ValueError("incorrect native RPM")
+    return rpm
+
+def read(path):
+    return json.loads(Path(path).read_text())
+
+def atomic(path, content, mode, owner=None, group=None):
+    fd,tmp=tempfile.mkstemp(dir=path.parent,prefix=".npu-job-next-")
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(content)
+            if owner is not None: os.fchown(f.fileno(),owner,group)
+            os.fchmod(f.fileno(),mode); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path)
+        d=os.open(path.parent,os.O_DIRECTORY)
+        try: os.fsync(d)
+        finally: os.close(d)
+    finally:
+        if os.path.lexists(tmp): os.unlink(tmp)
+
+def signature(path):
+    if not os.path.lexists(path): return None
+    s=path.lstat()
+    if stat.S_ISLNK(s.st_mode): return dict(link=os.readlink(path),uid=s.st_uid,gid=s.st_gid)
+    if not stat.S_ISREG(s.st_mode): raise ValueError("unexpected file type: "+str(path))
+    return dict(sha=digest(path.read_bytes()),mode=stat.S_IMODE(s.st_mode),uid=s.st_uid,gid=s.st_gid)
+
+class Install:
+    def __init__(self,root):
+        self.root=root
+        self.live=root==Path("/")
+        self.registry=self.path("/var/lib/npu-job-installer")
+        self.manifest=self.registry/"manifest.json"
+
+    def path(self,name):
+        if not name.startswith("/") or ".." in Path(name).parts: raise ValueError("invalid inventory path")
+        p=self.root/name[1:]
+        if self.root!=p.parent.resolve() and self.root not in p.parent.resolve().parents and self.root!=Path("/"):
+            raise ValueError("parent leaves the target root: "+name)
+        return p
+
+    def save(self,m):
+        atomic(self.manifest,(json.dumps(m,indent=2,ensure_ascii=False)+"\n").encode(),0o600)
+
+    def specs(self,data):
+        return objects(SRC,data,RELEASE/"manuals"/"user.md")
+
+    def wanted(self,spec):
+        uid,gid=os.getuid(),os.getgid()
+        if self.live:
+            owner=spec.get("owner","root")
+            uid,gid=pwd.getpwnam(owner).pw_uid,grp.getgrnam(owner).gr_gid
+        if "link" in spec: return dict(link=spec["link"],uid=uid,gid=gid)
+        return dict(sha=digest(spec["content"]),mode=spec["mode"],uid=uid,gid=gid)
+
+    def initial(self,data,rpm,adopt):
+        site=profile(data)
+        specs=self.specs(data)
+        for name in specs:
+            exists=os.path.lexists(self.path(name))
+            if adopt!=exists: raise ValueError(("missing adoption file: " if adopt else "unmanaged collision: ")+name)
+        if self.live and data["role"]=="standalone": backend.preflight(site,not adopt,rpm)
+        if self.live and data["role"]=="login" and not adopt:
+            if backend.run("systemctl","show","-p","LoadState","--value","npu-job-web.service")!="not-found":
+                raise ValueError("existing dashboard unit")
+            # Refuse to start a new login dashboard that points to an unreachable/misdirected upstream.
+            with urlopen(site["snapshot_url"].rstrip("/")+"/api/status",timeout=6) as r:
+                check=json.load(r)
+            if check["queue"].get("cluster")!=site["cluster"]: raise ValueError("upstream cluster differs from profile")
+        return specs
+
+    def plan(self,data,rpm,adoption):
+        specs=self.initial(data,rpm,bool(adoption))
+        directories=set()
+        for name in specs:
+            parent=self.path(name).parent
+            while not parent.exists() and parent!=self.root:
+                directories.add("/"+str(parent.relative_to(self.root)))
+                parent=parent.parent
+        m=dict(version=VERSION,phase="installing",profile=data,files={},original={},directories=sorted(directories),adopted=bool(adoption))
+        if self.live and data["role"]=="standalone":
+            m["backend"]=backend.make_plan(profile(data),bool(adoption),(adoption or {}).get("baseline_acl"))
+            m["state_dirs"]=STATE
+        if adoption:
+            if not self.live or data["role"]!="standalone": raise ValueError("adoption requires the live standalone role")
+            for name,obj in specs.items():
+                target=self.path(name)
+                actual=signature(target)
+                if name=="/etc/npu-job/site.json" and read(target)==data["site"]:
+                    obj=dict(obj,content=target.read_bytes())
+                if actual!=self.wanted(obj): raise ValueError("adoption differs from release: "+name)
+                m["files"][name]=actual
+            for item in adoption.get("legacy",[]):
+                path=item["path"]
+                if path in specs: raise ValueError("duplicate legacy inventory: "+path)
+                current=signature(self.path(path))
+                if not current or item["current"]!=current.get("sha",current.get("link")):
+                    raise ValueError("legacy owner/hash mismatch: "+path)
+                m["files"][path]=current
+                if item.get("prior"):
+                    src=Path(item["prior"])
+                    original=signature(src)
+                    if original.get("sha")!=item["prior_sha"]: raise ValueError("legacy baseline hash: "+path)
+                    m["original"][path]=dict(original,content=base64.b64encode(src.read_bytes()).decode())
+            m["directories"]+=["/etc/npu-job","/etc/slurm",LIB,LIB+"/web",LIB+"/adapters", *(f"/etc/systemd/system/{unit}.d" for unit in BACKEND_UNITS if unit.startswith("slurm"))]
+            backend.verify(profile(data))
+            m["backend"]["installed_acls"]={p:backend.acl(p) for p in m["backend"]["acls"]}
+            m["phase"]="installed"
+        self.save(m)
+        return m
+
+    def file_check(self,m, partial=False):
+        for name,expected in m["files"].items():
+            current=signature(self.path(name))
+            if partial and current is None: continue
+            prior=m["original"].get(name,{})
+            if m["phase"]=="removing" and prior and current=={k:v for k,v in prior.items() if k!="content"}: continue
+            if current!=expected: raise ValueError("managed file changed: "+name)
+
+    def write_files(self,m):
+        specs=self.specs(m["profile"])
+        for name in sorted(m["directories"],key=len):
+            dest=self.path(name)
+            if not dest.exists():
+                dest.mkdir(mode=0o755); dest.chmod(0o755)
+        for name,obj in specs.items():
+            dest=self.path(name)
+            expected=self.wanted(obj)
+            if name in m["files"]:
+                if expected!=m["files"][name]: raise ValueError("interrupted install used another payload: "+name)
+                current=signature(dest)
+                if current==expected: continue
+                if current is not None: raise ValueError("file changed during install: "+name)
+            else:
+                if os.path.lexists(dest): raise ValueError("unmanaged collision: "+name)
+                m["files"][name]=expected
+                self.save(m)
+            dest.parent.mkdir(parents=True,exist_ok=True)
+            if "link" in obj: dest.symlink_to(obj["link"])
+            else: atomic(dest,obj["content"],obj["mode"],expected["uid"],expected["gid"])
+
+    def finish(self,m,rpm):
+        data=m["profile"];site=profile(data)
+        if self.live and "backend" in m:
+            backend.identities(m["backend"])
+            backend.install_rpm(rpm,data)
+            backend.create_dirs()
+        self.write_files(m)
+        if self.live:
+            if "backend" in m:
+                backend.start(site,m["backend"])
+                m["backend"]["installed_acls"]={p:backend.acl(p) for p in m["backend"]["acls"]}
+                self.save(m)
+                backend.run("systemctl","start","npu-job-hardware.service")
+            else:
+                backend.run("systemctl","daemon-reload")
+                backend.run("systemctl","enable","--now","npu-job-web.service")
+            for i in range(25):
+                try:
+                    self.verify(m); break
+                except (ValueError,OSError,RuntimeError):
+                    if i==24: raise
+                    time.sleep(.5)
+        m["phase"]="installed";self.save(m)
+
+    def verify(self,m):
+        self.file_check(m)
+        site=profile(m["profile"])
+        if self.live:
+            if "backend" in m: backend.verify(site)
+            if not backend.ok("systemctl","is-active","--quiet","npu-job-web.service") or not backend.ok("systemctl","is-enabled","--quiet","npu-job-web.service"):
+                raise ValueError("dashboard is inactive or disabled")
+            addr=site["web_bind"]
+            if addr=="0.0.0.0": addr="127.0.0.1"
+            if addr=="::": addr="::1"
+            if ":" in addr: addr="["+addr+"]"
+            with urlopen(f"http://{addr}:{site['web_port']}/api/status",timeout=7) as r: report=json.load(r)
+            if report["queue_stale"] or report["queue"].get("cluster")!=site["cluster"] or report["queue"].get("device_count")!=site["devices"]:
+                raise ValueError("stale or unexpected dashboard snapshot")
+
+    def update_policy(self, m, revert):
+        if not m or m["version"] not in (*SOURCE_POLICIES, VERSION):
+            raise ValueError("update-policy requires one of: " + ", ".join((*SOURCE_POLICIES, VERSION)))
+        if m["phase"] not in ("installed", "updating-policy"):
+            raise ValueError("finish the active installation or maintenance operation first")
+        receipt = m.get("policy_updates", {}).get(VERSION)
+        source = receipt["source"] if receipt else m["version"]
+        if revert and source == VERSION:
+            raise ValueError("there is no recorded upgrade to reverse")
+        target = source if revert else VERSION
+        if m["version"] == target and m["phase"] == "installed":
+            self.file_check(m)
+            return dict(version=target, changed=0)
+
+        specs = self.specs(m["profile"])
+        if read(self.path("/etc/npu-job/site.json")) == m["profile"]["site"]:
+            specs["/etc/npu-job/site.json"]["content"] = self.path("/etc/npu-job/site.json").read_bytes()
+        if receipt is None:
+            if revert:
+                raise ValueError("there is no recorded upgrade to reverse")
+            self.file_check(m)
+            previous = {}
+            for name in sorted(set(specs)):
+                sig = m["files"].get(name)
+                dest = self.path(name)
+                if signature(dest) != sig:
+                    raise ValueError("unmanaged collision: " + name)
+                if name in specs and self.wanted(specs[name]) == sig:
+                    continue
+                previous[name] = dict(signature=sig)
+                if sig and "sha" in sig:
+                    previous[name]["content"] = base64.b64encode(dest.read_bytes()).decode()
+            # Keep the older release's receipt intact for a subsequent downgrade.
+            receipt = dict(source=source, previous=previous)
+            m.setdefault("policy_updates", {})[VERSION] = receipt
+
+        previous = receipt["previous"]
+        wanted_policy = POLICY_VERSION if target == VERSION else SOURCE_POLICIES[target]
+        self.file_check(dict(m, files={k:v for k,v in m["files"].items() if k not in previous}))
+        for name, old in previous.items():
+            new = self.wanted(specs[name]) if name in specs else None
+            if signature(self.path(name)) not in (old["signature"], new):
+                raise ValueError("managed file changed: "+name)
+        reload_backend = self.live and "backend" in m
+        gate = self.path("/var/lib/npu-job-scheduler/admission/maintenance")
+        if m["phase"] == "installed":
+            if reload_backend:
+                backend.fence(VERSION)
+            m["phase"] = "updating-policy"
+            self.save(m)
+        with contextlib.ExitStack() as locks:
+            if reload_backend:
+                if not gate.exists():
+                    backend.fence(VERSION)
+                if gate.read_text() != "package removal "+VERSION+"\n":
+                    raise ValueError("separate maintenance gate is active")
+                admin_lock = locks.enter_context(self.path("/var/lib/npu-job-scheduler/private/admin.lock").open("a"))
+                fcntl.flock(admin_lock, fcntl.LOCK_EX)
+                backend.run("systemctl","stop","npu-job-scheduler.service")
+
+            for name, old in previous.items():
+                dest = self.path(name)
+                new = self.wanted(specs[name]) if name in specs else None
+                expected = old["signature"] if revert else new
+                if signature(dest) != expected:
+                    if expected is None:
+                        dest.unlink(missing_ok=True)
+                    elif "link" in expected:
+                        dest.unlink(missing_ok=True)
+                        dest.symlink_to(expected["link"])
+                    else:
+                        content = base64.b64decode(old["content"],validate=True) if revert else specs[name]["content"]
+                        if digest(content) != expected["sha"]:
+                            raise ValueError("invalid update content: " + name)
+                        atomic(dest, content, expected["mode"], expected["uid"], expected["gid"])
+                if expected is None:
+                    m["files"].pop(name,None)
+                else:
+                    m["files"][name] = expected
+            if reload_backend:
+                if "/etc/slurm/job_submit.lua" in previous:
+                    backend.run(BIN+"/scontrol","reconfigure")
+                heartbeat = self.path("/run/npu-job-watchdog.heartbeat")
+                backend.run("systemctl","stop","npu-job-watchdog.service")
+                heartbeat.unlink(missing_ok=True)
+                backend.run("systemctl","start","npu-job-watchdog.service")
+                for _ in range(40):
+                    if heartbeat.exists() and time.time()-heartbeat.stat().st_mtime < 4 and (
+                            revert or heartbeat.read_text().strip()==wanted_policy):
+                        break
+                    time.sleep(.25)
+                else:
+                    raise ValueError("watchdog heartbeat after reload is unavailable")
+                backend.run("systemctl","start","npu-job-scheduler.service")
+        if self.live:
+            backend.run("systemctl","restart","npu-job-web.service")
+        for attempt in range(24):
+            try:
+                self.verify(m)
+                if self.live and "backend" in m:
+                    if read(self.path("/run/npu-job-scheduler/queue.json"))["version"] != wanted_policy:
+                        raise ValueError("waiting for policy snapshot")
+                break
+            except (OSError,ValueError,RuntimeError):
+                if attempt==23:
+                    raise
+                time.sleep(.5)
+        if reload_backend:
+            gate.unlink(missing_ok=True)
+        if revert:
+            del m["policy_updates"][VERSION]
+            if not m["policy_updates"]:
+                del m["policy_updates"]
+        m.update(phase="installed",version=target)
+        self.save(m)
+        return dict(version=target, changed=len(previous))
+
+    def configure_web(self,m,updates):
+        path="/etc/npu-job/site.json"
+        if m["phase"]=="installed":
+            self.file_check(m)
+            previous=self.path(path).read_bytes()
+            new=read(self.path(path))
+            new.update(updates)
+            candidate=dict(m["profile"],site=new)
+            profile(candidate)
+            m["web_change"]=dict(previous=base64.b64encode(previous).decode(), candidate=candidate,
+                                 old_profile=m["profile"], old_sig=m["files"][path])
+            m["phase"]="configuring-web";self.save(m)
+        change=m["web_change"]
+        candidate=change["candidate"]
+        if any(candidate["site"].get(k)!=v for k,v in updates.items()):
+            raise ValueError("finish the interrupted configure-web with the same options")
+        previous=base64.b64decode(change["previous"])
+        wanted=self.specs(candidate)[path]
+        new_sig=self.wanted(wanted)
+        if signature(self.path(path)) not in (change["old_sig"],new_sig):
+            raise ValueError("site.json changed during web configuration")
+        def put(content,sig):
+            atomic(self.path(path),content,sig["mode"],sig["uid"],sig["gid"])
+        def restart():
+            if self.live: backend.run("systemctl","restart","npu-job-web.service")
+        try:
+            put(wanted["content"],new_sig)
+            m["profile"]=candidate;m["files"][path]=new_sig
+            restart()
+            for i in range(12):
+                try:
+                    self.verify(m); break
+                except (ValueError,OSError,RuntimeError):
+                    if i==11: raise
+                    time.sleep(.5)
+        except Exception:
+            m["profile"]=change["old_profile"];m["files"][path]=change["old_sig"]
+            put(previous,change["old_sig"]);restart()
+            m["phase"]="installed";del m["web_change"];self.save(m)
+            raise
+        m["phase"]="installed";del m["web_change"];self.save(m)
+        return dict(version=m["version"],web_bind=profile(candidate)["web_bind"],web_port=profile(candidate)["web_port"])
+
+    def remove(self,m):
+        starting=m.get("fence_from",m["phase"])=="installing"
+        resumed=m["phase"]=="removing"
+        self.file_check(m,starting or resumed)
+        if not resumed:
+            info=m.get("backend")
+            if info:
+                backend.check_state_mounts(m["state_dirs"])
+                backend.verify_empty_group()
+                for path,prior in info["acls"].items():
+                    after=info.get("installed_acls",{}).get(path)
+                    current=backend.acl(path)
+                    if after and current not in (prior,after): raise ValueError("ACL drift: "+path)
+                    if not after and current!=prior and [x for x in current.splitlines() if not x.startswith("group:npu-job-device:")]!=prior.splitlines():
+                        raise ValueError("incomplete install has unrelated ACL changes: "+path)
+                if backend.ok("rpm","-q",RPM_NAME):
+                    backend.run("rpm","-V",RPM_NAME)
+                    backend.run("rpm","-e","--test",RPM_NAME)
+                if not starting or backend.ok("systemctl","is-active","--quiet","slurmctld.service"):
+                    if m["phase"]!="fencing":
+                        m["fence_from"]=m["phase"];m["fence_token"]=str(time.time_ns())
+                        m["phase"]="fencing";self.save(m)
+                    try:
+                        backend.fence(m["fence_token"])
+                    except Exception:
+                        m["phase"]=m.pop("fence_from");m.pop("fence_token");self.save(m)
+                        raise
+                elif list(self.path("/var/lib/npu-job-scheduler/private/node/active").glob("[0-9]*")):
+                    raise ValueError("live receipts require recovery before withdrawal")
+            m["phase"]="removing"
+            m["archive"]="/var/backups/npu-job/"+time.strftime("%Y%m%d-%H%M%S")+"-"+str(time.time_ns()%1000000)
+            self.save(m)
+        archive=self.path(m["archive"]);archive.mkdir(parents=True,exist_ok=True,mode=0o700)
+        archive.chmod(0o700)
+        info=m.get("backend")
+        if not m.get("archived"):
+            if info:
+                backend.stop_and_archive(archive,m["state_dirs"]+["/etc/slurm","/etc/npu-job"])
+                backend.dump_database(info,archive)
+                # Full cold snapshot also supplies the site's normal offline restore format.
+                if self.path("/var/lib/npu-job-scheduler/private/jobs.sqlite").exists() and backend.ok("rpm","-q",RPM_NAME):
+                    sys.path.insert(0,LIB)
+                    from admin import backup
+                    if not (archive/"cold/manifest.json").exists():
+                        if (archive/"cold").exists(): (archive/"cold").rename(archive/("incomplete-"+str(time.time_ns())))
+                        meta=backup(archive/"cold")
+                        if not meta["cold"] or meta["jobs"] or meta["active"]: raise ValueError("snapshot is not drained/cold")
+                    (archive/"cold/admission/maintenance").unlink(missing_ok=True)
+            elif self.live:
+                if backend.ok("systemctl","is-active","--quiet","npu-job-web.service"): backend.run("systemctl","stop","npu-job-web.service")
+                if backend.ok("systemctl","is-enabled","--quiet","npu-job-web.service"): backend.run("systemctl","disable","npu-job-web.service")
+            atomic(archive/"inventory.json",json.dumps(m,indent=2).encode(),0o600)
+            m["archived"]=True;self.save(m)
+        # Withdraw udev first so a device event cannot reinsert the ACL during removal.
+        rule="/etc/udev/rules.d/99-zzz-npu-job-device.rules"
+        if info and rule in m["files"]:
+            self.path(rule).unlink(missing_ok=True);backend.run("udevadm","control","--reload")
+        if info:
+            backend.check_state_mounts(m["state_dirs"])
+            if any(backend.ok("systemctl","is-active","--quiet",unit) for unit in BACKEND_UNITS):
+                raise ValueError("site daemons restarted during removal; stop them before continuing")
+            backend.remove_resources(info,m["state_dirs"],archive)
+        for name in reversed(list(m["files"])):
+            target=self.path(name)
+            prior=m["original"].get(name)
+            if prior: atomic(target,base64.b64decode(prior["content"]),prior["mode"],prior["uid"],prior["gid"])
+            else: target.unlink(missing_ok=True)
+        for name in sorted(set(m["directories"]),key=len,reverse=True):
+            p=self.path(name)
+            if p.is_dir() and not p.is_symlink() and not any(p.iterdir()): p.rmdir()
+        if self.live: backend.run("systemctl","daemon-reload")
+        self.manifest.unlink()
+        return dict(removed=True,archive=str(archive))
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root",type=Path,default=Path("/"),help="isolated file-layout rehearsal; no live system operations")
+    p=parser.add_subparsers(dest="action",required=True)
+    for act in ("preflight","install","adopt"):
+        sub=p.add_parser(act);sub.add_argument("--profile",required=True,type=Path)
+        if act=="adopt": sub.add_argument("--evidence",required=True,type=Path)
+    client=p.add_parser("update-policy", help="upgrade the site policy, native QoS, CLI and manuals")
+    client.add_argument("--revert", action="store_true", help="restore the previous site policy and registrations")
+    web=p.add_parser("configure-web")
+    web.add_argument("--bind",dest="web_bind")
+    web.add_argument("--port",dest="web_port",type=int)
+    web.add_argument("--ssh-alias",dest="ssh_alias")
+    for act in ("verify","inventory","remove","rollback"): p.add_parser(act)
+    args=parser.parse_args()
+    root=args.root.resolve(strict=True)
+    manager=Install(root)
+    if manager.live and os.geteuid()!=0: raise ValueError("run as root on the target machine")
+    if sys.version_info<(3,9): raise ValueError("Python 3.9 or newer is required")
+    rpm=checksum()
+    data=read(args.profile) if hasattr(args,"profile") else None
+    def action():
+        m=read(manager.manifest) if manager.manifest.exists() else None
+        if args.action=="inventory": return m or dict(installed=False)
+        if args.action=="update-policy": return manager.update_policy(m,args.revert)
+        if m and m["phase"]=="updating-policy":
+            raise ValueError("finish update-policy or use update-policy --revert")
+        if m and m["version"]!=VERSION: raise ValueError("use the release recorded in the inventory")
+        if data and m and m["profile"]!=data: raise ValueError("profile differs from recorded installation")
+        if args.action=="preflight":
+            if m: manager.verify(m)
+            else: manager.initial(data,rpm,False)
+            return dict(preflight="passed",role=data["role"],live=manager.live)
+        if args.action=="configure-web":
+            if not m or m["phase"] not in ("installed","configuring-web"):
+                raise ValueError("a completed installation is required")
+            updates={k:getattr(args,k) for k in ("web_bind","web_port","ssh_alias") if getattr(args,k) is not None}
+            if not updates: raise ValueError("supply --bind, --port or --ssh-alias")
+            return manager.configure_web(m,updates)
+        if m and m["phase"]=="configuring-web":
+            raise ValueError("finish the interrupted configure-web first")
+        if args.action in ("remove","rollback"):
+            return manager.remove(m) if m else dict(removed=True,already_absent=True)
+        if args.action=="verify":
+            if not m or m["phase"]!="installed": raise ValueError("no completed installation")
+            manager.verify(m)
+        else:
+            if not m: m=manager.plan(data,rpm,read(args.evidence) if args.action=="adopt" else None)
+            if m["phase"]=="installed": manager.verify(m)
+            elif m["phase"]=="installing" and args.action=="install": manager.finish(m,rpm)
+            else: raise ValueError("interrupted operation; repeat the recorded install/remove")
+        return dict(version=m["version"],role=m["profile"]["role"],phase=m["phase"],files=len(m["files"]),live=manager.live)
+    if args.action in ("preflight","inventory","verify") and not manager.registry.exists():
+        result=action()
+    elif args.action in ("remove","rollback") and not manager.registry.exists():
+        result=dict(removed=True,already_absent=True)
+    else:
+        manager.registry.mkdir(parents=True,exist_ok=True,mode=0o700)
+        lock=manager.registry/"lock"
+        with lock.open("a") as f:
+            fcntl.flock(f,fcntl.LOCK_EX); result=action()
+    print(json.dumps(result,ensure_ascii=False,indent=2))
+
+if __name__=="__main__":
+    try: main()
+    except (ValueError,OSError,RuntimeError,KeyError,subprocess.SubprocessError) as e:
+        sys.exit(str(e))

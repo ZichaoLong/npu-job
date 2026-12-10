@@ -1,0 +1,36 @@
+# NPU Job
+
+NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚本作业。空闲时允许借用整池设备，忙时优先兑现已授予的连续使用时间，再按档位、等待时间和近期用量轮转。标准档和优先档每人同时有一份正式保障，同档交互作业可以获得次数有限的优先机会。用户用 `npu-job` 提交和查看作业，网页显示同一份队列、设备分配和保障余额。
+
+| 想了解什么 | 入口 |
+|---|---|
+| 提交脚本作业、进入交互终端、查看为何还在等 | [用户手册](manuals/user.md) |
+| 优先偏好、公平性，以及每项承诺的具体算法 | [两层产品设计](manuals/design.md) |
+| 准备驱动、设备权限，选择 CPU 和主存策略 | [主机设置](manuals/host.md) |
+| 安装、启动、卸载原生 Slurm 和 NPU Job | [安装手册](source/bundle/README.md) |
+| 准入、备份、恢复和维护已有部署 | [管理员手册](manuals/admin.md) |
+| 修改规则、验收驱动或发布新版本 | [开发与维护](MAINTENANCE.md) · [验收指南](manuals/verification.md) |
+
+## 部署范围
+
+一个计算后端管理一个设备池，也可以另设登录前端。设备数量、CPU 拓扑、账号和直用权限在部署清单中填写。当前发行提供 CANN 设备后端、适配 HCE 2.0 aarch64 和 cgroup v1 的 Slurm 25.11.9 RPM。RPM 包含分配授权补丁和两种资源模式的任务插件。其他驱动、系统或多计算节点需要对应适配和验收。 [原生构建](artifacts/README.md) · [登录与多节点](manuals/multinode.md)
+
+## 构建和安装
+
+在可信标签的干净克隆中生成离线发行包。构建归档需要 Python 3.9+、GNU tar 和 gzip。
+
+```bash
+git checkout v1.0.0
+python3 -B source/bundle/build.py dist
+(cd dist && sha256sum -c npu-job-site-1.0.0.tar.gz.sha256)
+```
+
+管理员在独立目录解包，按主机设置手册准备驱动、ACL、MUNGE 和 MariaDB，把 `profiles/standalone.json` 复制为部署清单并填写实际值。在解包目录运行以下命令。安装器启动服务，`verify` 核对 Slurm、设备授权和网页快照。
+
+```bash
+./npu-job-site preflight --profile /root/npu-job-profile.json
+./npu-job-site install --profile /root/npu-job-profile.json
+./npu-job-site verify
+```
+
+部署方把实际 profile、上线提交及哈希、私有账本与验收记录存放在自己的运维目录。日常开发与生产服务使用各自独立的目录。

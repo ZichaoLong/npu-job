@@ -1,0 +1,315 @@
+#!/usr/bin/python3
+"""Public, unprivileged NPU job interface."""
+import argparse
+import json
+import itertools
+import os
+import pwd
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+
+from settings import SITE, read_site
+if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
+    profile_path=Path(os.environ["NPU_JOB_CLIENT_CONFIG"]).resolve(strict=True)
+    SITE.update(read_site(profile_path))
+
+from native_jobs import rows
+from policy import INTERACTIVE_SECONDS, QOS, public_rules
+import interactive_session
+from status_data import read_queue, read_status
+
+BIN=Path(SITE["client_bin"])
+
+
+def duration(raw):
+    match=re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)",raw)
+    if not match:
+        raise argparse.ArgumentTypeError("use 40m, 2h, 90s or 1d")
+    value=int(float(match[1])*{"":60,"s":1,"m":60,"h":3600,"d":86400}[match[2]])
+    if value<=0:
+        raise argparse.ArgumentTypeError("time must be positive")
+    return value
+
+
+def device_list(mask):
+    return ",".join(str(i) for i in range(SITE["devices"]) if mask & (1<<i))
+
+
+def snapshot():
+    return read_queue()
+
+
+def preference_text(job):
+    # A running backend or a restored snapshot may still use the earlier label.
+    return job["preference_reason"].replace("，脚本 ", "，脚本作业 ", 1)
+
+
+def show_queue(args):
+    while True:
+        view=snapshot()
+        if args.json:
+            print(json.dumps(view,ensure_ascii=False,indent=2))
+            return
+        if args.watch and sys.stdout.isatty():
+            print("\033[H\033[2J",end="")
+        print(time.strftime("%F %T",time.localtime(view["at"])),
+              "数据已过期" if time.time()-view["at"]>8 else "",
+              "新分配已暂停" if view["frozen"] else f'{view.get("device_count", SITE["devices"])} NPU', "排空",view["offline"] or "—",view.get("pause_reason",""))
+        print(f"{'JobID':>9}  {'User':14} {'QoS':15} {'Type':11} {'State':12} {'Device':20} {'保障':>7}  等待原因")
+        for j in view["jobs"]:
+            target=device_list(j["mask"] or j["fixed"]) or f'任意 {j["n"]}'
+            kind = "interactive" if j["interactive"] else "script"
+            state=j.get("allocation_state",j["state"])
+            rem=("不限" if j["tier"]==1 else f'{j["remaining"]/60:.1f}m') if j["award"]>=0 else "—"
+            if j.get("current_guarantee"):
+                rem = "当前保障 " + rem
+            if j.get("prefer_next"):
+                rem = (rem + " · " if rem != "—" else "") + "下轮首选"
+            note = (preference_text(j) if j["interactive"] else
+                    f'交互让位 {j["deferrals"]}/{view["rules"]["deferrals"]}' if j["deferrals"] else "")
+            print(f'{j["key"]:>9}  {j["user"]:14} {j["qos"]:15} {kind:11} {state:12} {target:20} {rem:>7}  {j["reason"]} {note} {("· "+j.get("lane","")+" #"+str(j["rank"])) if j.get("rank") else ""}')
+        if not view["jobs"]:
+            print("当前无调度作业 / no scheduled jobs")
+        if not args.watch or not sys.stdout.isatty():
+            break
+        try:
+            time.sleep(2)
+        except KeyboardInterrupt:
+            break
+
+
+def enter_job(args, parser):
+    if not re.fullmatch(r"\d+(?:_\d+)?",args.job):
+        parser.error("Use a JobID or array element")
+    result=subprocess.run([BIN/"scontrol","--json","show","job",args.job],capture_output=True,text=True,timeout=10)
+    if result.returncode:
+        parser.error("Select one of your running jobs (JobID unavailable to this user)")
+    jobs = rows(result.stdout)
+    # Slurm's JSON result for an array element can include its siblings.
+    job = jobs.get(args.job)
+    if job is None and len(jobs) == 1:
+        row = next(iter(jobs.values()))
+        if args.job == str(row["JobId"]):
+            job = row
+    if job is None:
+        parser.error("Select a single running job or array element")
+    if job["JobState"] != "RUNNING" or job["UserId"] != os.getuid():
+        parser.error("Select one of your running jobs")
+    native = str(job["JobId"])
+    nodes=subprocess.check_output([BIN/"scontrol","show","hostnames",job["NodeList"]],text=True).splitlines()
+    node=args.node or (nodes[0] if len(nodes)==1 else None)
+    if node not in nodes:
+        parser.error("Select --node from this job's allocated nodes")
+    command=args.command[1:] if args.command[:1]==["--"] else args.command
+    opts=["srun","--jobid="+native,"--overlap","--nodes=1","--ntasks=1","--nodelist="+node,"--pty"]
+    os.execv(BIN/"srun",[*opts,*(command or ["/bin/bash","-i"])])
+
+def gateway(args, argv):
+    user = pwd.getpwuid(os.getuid()).pw_name
+    remote = "exec " + shlex.join(["/usr/local/bin/npu-job", *argv])
+    if args.action == "submit":
+        remote = "cd -- " + shlex.quote(os.getcwd()) + " && " + remote
+    terminal = "-tt" if args.action == "connect" or (args.action == "submit" and args.interactive) else "-T"
+    os.execvp("ssh", ["ssh", terminal, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                      "-l", user, SITE["control_ssh"], remote])
+
+
+def main():
+    parser=argparse.ArgumentParser(prog="npu-job",description="NPU 作业提交与队列 / NPU scheduler")
+    sub=parser.add_subparsers(dest="action",required=True)
+    submit = sub.add_parser("submit", help="提交脚本作业或交互作业 / submit a job")
+    submit.add_argument("--interactive", "--shell", action="store_true",
+                        help=f"提交交互作业，等卡后打开终端，最长 {INTERACTIVE_SECONDS//60} 分钟")
+    devices = submit.add_mutually_exclusive_group()
+    devices.add_argument("-n", "--npus", type=int, help="逻辑 Device 数，默认一张")
+    devices.add_argument("--device-ids", help="宿主 Device ID, e.g. 0,1")
+    submit.add_argument("--qos", choices=tuple(QOS), default="standard", help="作业 QoS（Quality of Service），默认标准档 standard")
+    submit.add_argument("--time", type=duration, help="累计持卡时限 / cumulative time, e.g. 2h")
+    submit.add_argument("--no-backfill", action="store_true", help="仅等正常轮次 / opt out of backfill")
+    submit.add_argument("command", nargs=argparse.REMAINDER)
+    connect=sub.add_parser("connect",help="进入本人正在运行的作业 / attach to an allocation")
+    connect.add_argument("--node",help="target node for a multi-node job")
+    connect.add_argument("job")
+    connect.add_argument("command",nargs=argparse.REMAINDER)
+    status=sub.add_parser("status",help="硬件与作业概览 / hardware and allocations")
+    status.add_argument("--json",action="store_true")
+    queue=sub.add_parser("queue",help="查看队列 / queue")
+    queue.add_argument("--watch",action="store_true")
+    queue.add_argument("--json",action="store_true")
+    sub.add_parser("devices",help="作业内查看宿主与 CANN 编号 / host and local device IDs")
+    sub.add_parser("policy",help="保障表和公平分 / guarantees and queue score")
+    for action,helptext in (("hold","暂停本人排队 / hold"),("resume","恢复本人排队 / release"),
+                            ("prefer","选择本人下轮正式保障作业 / prefer for next guarantee")):
+        sub.add_parser(action,help=helptext).add_argument("job")
+    detail=sub.add_parser("show",help="作业详情 / details")
+    detail.add_argument("job")
+    detail.add_argument("--json",action="store_true")
+    sub.add_parser("cancel",help="取消本人作业 / cancel your job").add_argument("job")
+    sub.add_parser("admin", help="站点管理员操作 / site administration", add_help=False)
+    argv = sys.argv[1:]
+    if argv[:1] == ["admin"]:
+        if os.geteuid() != 0:
+            parser.error("管理操作需要 root 权限")
+        program = Path(__file__).with_name("admin.py")
+        if not program.is_file():
+            parser.error("请在本站调度后端运行管理命令")
+        os.execv(sys.executable, [sys.executable, "-EsB", str(program), *argv[1:]])
+    if argv[:1] == ["shell"]:
+        argv = ["submit", "--interactive", *argv[1:]]
+    args = parser.parse_args(argv)
+    if SITE["control_ssh"] and args.action in ("submit","connect","show","hold","resume","prefer","cancel"):
+        gateway(args, argv)
+    if args.action=="connect":
+        enter_job(args,parser)
+    if args.action=="status":
+        data=read_status()
+        if args.json:
+            print(json.dumps(data,ensure_ascii=False,indent=2))
+        else:
+            q=data["queue"]
+            reserved=sum(bin(j["mask"]).count("1") for j in q["jobs"] if j["state"]=="starting")
+            assigned=sum(bin(j["mask"]).count("1") for j in q["jobs"] if j["state"]!="starting")
+            print(f'{q.get("cluster",SITE["cluster"])} · {q.get("node",SITE["node"])} · 已持卡 {assigned}/{q.get("device_count",SITE["devices"])} NPU · 启动预留 {reserved} · 作业 {len(q["jobs"])}')
+            print("调度快照", "过期" if data["queue_stale"] else "在线", "· 硬件采样", "不可用或过期" if data["hardware_stale"] else "在线")
+            if not data["hardware_stale"]:
+                for device in data["hardware"]["devices"]:
+                    hbm=device["hbm_mib"]
+                    print(f'Device {device["id"]:>2} · AICore {device["core"] if device["core"] is not None else "—"}% · HBM {str(round(hbm[0]/1024,1))+" GiB" if hbm else "—"} · 驱动进程 {device["processes"]}')
+        return
+    if args.action=="queue":
+        show_queue(args)
+        return
+    if args.action=="devices":
+        import runpy
+        runpy.run_path(str(Path(__file__).with_name("devices.py")))["devices"]()
+        return
+    if args.action=="policy":
+        print("作业 QoS（Quality of Service）默认使用标准档 standard。可按授权选择 priority、primary-wait、primary-preempt。")
+        view=snapshot()
+        rules={**public_rules(),**view.get("rules",{})}
+        print("当前策略 / policy version",view["version"])
+        table=[]
+        for seconds,group in itertools.groupby(enumerate(rules["guarantees"],1),key=lambda x:x[1]):
+            numbers=[i for i,_ in group]
+            label=str(numbers[0]) if len(numbers)==1 else f"{numbers[0]}–{numbers[-1]}"
+            duration_text=f"{seconds//3600}h" if seconds%3600==0 else f"{seconds//60}m"
+            table.append(f"{label} Device {duration_text}")
+        print("standard 和 priority 各自的每轮同档保障", " · ".join(table))
+        if rules.get("guarantees_per_user") == 1:
+            print("两档每人合计一份正式保障，其余作业可临时用空卡。npu-job prefer JOBID 选择下轮首选，获配一次后自动清除。")
+        print("主用档（primary-wait、primary-preempt）的脚本作业省略 --time 即可不限时运行。")
+        print(f'{rules["formula"]} · U half-life {rules["half_life"]}h')
+        print(f'各档交互作业争取 {rules["terminal_target"]/60:g} 分钟内启动，最长 {rules["interactive_seconds"]/60:g} 分钟，每人 {rules["interactive_limit"]} 份。每份脚本作业全程最多让位 {rules["deferrals"]} 次，同一用户滚动 {rules["deferral_window"]/3600:g} 小时最多 {rules["user_deferrals"]} 次。')
+        print(f'每人 {rules["unfinished"]} unfinished · {rules["running"]} running · {rules["aging"]} earning W · checkpoint grace up to {rules["grace"]}s')
+        return
+    if args.action in ("show","cancel","hold","resume","prefer"):
+        if not re.fullmatch(r"\d+(?:_\d+)?",args.job):
+            parser.error("invalid JobID")
+        if args.action!="show":
+            if args.action=="cancel" and not any(x["key"]==args.job for x in snapshot()["jobs"]):
+                os.execv(BIN/"scancel",["scancel",args.job])
+            with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as control:
+                control.settimeout(8)
+                control.connect("/run/npu-job-scheduler/control.sock")
+                control.sendall(f"{args.action} {args.job}".encode())
+                reply=control.recv(512).decode()
+                if reply != "OK" and not reply.startswith("OK "): raise ValueError(reply)
+                print(reply[3:] if reply.startswith("OK ") else reply)
+            return
+        view=snapshot()
+        j=next((x for x in view["jobs"] if x["key"]==args.job),None)
+        if not j:
+            os.execv(BIN/"sacct",["sacct","-j",args.job,"-X","-o","JobID,User,State,Elapsed,AllocTRES"])
+        rules=view.get("rules") or public_rules()
+        if args.json:
+            print(json.dumps(j,ensure_ascii=False,indent=2))
+            return
+        def interval(seconds):
+            if seconds is None or seconds<0:return "不限 / unlimited"
+            if seconds<60:return f"{seconds:.0f}s"
+            return f"{seconds/60:.1f}m" if seconds<3600 else f"{seconds/3600:.2f}h"
+        print(f'Job {j["key"]} · {j["user"]} · QoS {j["qos"]} · {j.get("allocation_state",j["state"])}')
+        print("类型 / kind", "交互 / interactive" if j["interactive"] else "脚本作业 / script",
+              "· 默认回填 / backfill", "on" if j["backfill"] else "off")
+        print("申请 / request",device_list(j["fixed"]) if j["fixed"] else f'任意 {j["n"]}',
+              "· 启动预留" if j["state"]=="starting" else "· 当前 Device",device_list(j["mask"]) or "—","· 上次 Device",device_list(j["previous"]) or "—")
+        if j.get("rank"):
+            print(f'同档 {j["lane"]}队 #{j["rank"]} · {j["age_reason"]}')
+        print(f'排队分 {j["S"]:.3f} · W {j["W"]:.3f}h · U {j["U"]:.3f} 卡时 · C {j["C"]}')
+        print("本轮保障剩余", "不限" if j["tier"]==1 and j["award"]>=0 else interval(j["remaining"]) if j["award"]>=0 else "尚未授予",
+              "· 已持卡",interval(j["held"]),"· 用户时限剩余",interval(j.get("budget")))
+        print(f'临时借用 {"是" if j["loan"] else "否"} · 本轮保障外 {j["borrowed"]:.3f} 卡时 · 本轮中断 {j["cuts"]} 次')
+        if not j["interactive"]:
+            print(f'已为同档交互让位 {j["deferrals"]}/{rules["deferrals"]} 次 · 队龄 {j["age_reason"]}')
+        elif j["preference_reason"]:
+            print("交互优先", preference_text(j))
+        if j["reason"]:print("原因 / reason",j["reason"])
+        for source in j.get("loan_windows",[]):
+            when=source.get("window")
+            print("借用前序 Job",source["job"],"· Device",",".join(map(str,source["devices"])),
+                  "· 预计窗口",time.strftime("%F %T",time.localtime(when)) if when is not None else "待前序整组可用")
+        if j.get("prior_jobs"): print("须先兑现的作业",", ".join(j["prior_jobs"]))
+        if j.get("handoff"): print("已保留运行名额，等待接卡",",".join(map(str,j["handoff"])))
+        for v in j.get("blockers",[]):
+            print("  Device",",".join(map(str,v["devices"])),"· Job",v["job"],"·",v.get("condition",v["state"]))
+        if j.get("earliest_if_unchanged"):
+            print("按当前分配估计的最早设备窗口",time.strftime("%F %T",time.localtime(j["earliest_if_unchanged"])))
+        if j["mask"]: print("受抢后",j.get("next_queue","—"))
+        if j["deadline"]>=0: print("保存截止",time.strftime("%F %T",time.localtime(j["deadline"])))
+        print("策略版本",view["version"])
+        counts=j.get("user_counts")
+        if counts:
+            if "current_guarantee" in counts:
+                print("本人当前保障",counts["current_guarantee"] or "无","· 下轮首选",counts["next_preference"] or "无")
+            print(f'用户 {j["user"]} 未结束 {counts["unfinished"]}/{rules["unfinished"]}，并发上限 {rules["running"]}（持卡 {counts["held"]}，启动预留 {counts["starting"]}，交接预留 {counts["handoff"]}），普通计时 {counts["aging"]}/{rules["aging"]}')
+        if j.get("retry_at",-1)>view["at"]:
+            print("下次启动复查",time.strftime("%T",time.localtime(j["retry_at"])))
+        print(f'{rules["formula"]}，近期用量半衰期 {rules["half_life"]}h')
+        return
+    try:
+        dev=list(map(int,args.device_ids.split(","))) if args.device_ids else []
+    except ValueError:
+        parser.error("invalid device IDs")
+    if dev and (min(dev)<0 or max(dev)>=SITE["devices"] or len(dev)!=len(set(dev))):
+        parser.error("Device IDs must be unique and in the configured range")
+    n=len(dev) or (1 if args.npus is None else args.npus)
+    if not 1<=n<=SITE["devices"]:
+        parser.error("request a supported number of logical devices")
+    interactive = args.interactive
+    if interactive and (args.time or 0)>INTERACTIVE_SECONDS:
+        parser.error(f"交互硬时限为 {INTERACTIVE_SECONDS//60}m")
+    q = args.qos
+    ticket=os.environ.pop("NPU_JOB_TEST_TICKET","-")
+    gres=",".join(f"npu:id{i:02}:1" for i in sorted(dev)) if dev else f"npu:{n}"
+    opts=[f"--gres={gres}",f"--comment=as1:{ticket}:{int(not args.no_backfill)},{args.time or -1},{'i' if interactive else 'b'}"]
+    opts.append("--qos="+q)
+    command=args.command[1:] if args.command[:1]==["--"] else args.command
+    if interactive:
+        # A submission made inside another job must request its own allocation.
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("SLURM_JOB_", "SLURM_STEP_", "SLURM_HET_", "SLURM_PACK_"))
+               and k not in ("SLURM_JOBID", "SLURM_NODELIST", "SLURM_NNODES")}
+        print("交互作业 · 等卡时可在另一终端运行 npu-job queue --watch", file=sys.stderr, flush=True)
+        sys.exit(interactive_session.launch(BIN/"srun", opts, command, env))
+    if not command:
+        parser.error("请在 -- 后给出启动命令")
+    result=subprocess.run([BIN/"sbatch",*opts,"--wrap=exec "+shlex.join(command)],text=True,stdout=subprocess.PIPE)
+    print(result.stdout,end="")
+    if result.returncode: sys.exit(result.returncode)
+    match=re.search(r"Submitted batch job (\d+)",result.stdout)
+    if match:
+        print("Device",device_list(sum(1<<i for i in dev)) if dev else f"任意 {n}",
+              "· QoS",q, "· 回填", "关" if args.no_backfill else "开",
+              "· npu-job show",match[1])
+
+
+if __name__=="__main__":
+    try:
+        main()
+    except (OSError,ValueError,subprocess.SubprocessError) as err:
+        sys.exit(str(err))

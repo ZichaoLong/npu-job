@@ -1,0 +1,23 @@
+{
+  "role": "standalone",
+  "site": {
+    "cluster": "npu_lab",
+    "node": "compute01",
+    "devices": 8,
+    "owners": [],
+    "direct_owners": [],
+    "resource_pool": "host",
+    "web_bind": "127.0.0.1",
+    "web_port": 8788,
+    "ssh_alias": "compute01",
+    "backend": "cann"
+  },
+  "topology": {
+    "CPUs": 64,
+    "Boards": 1,
+    "SocketsPerBoard": 2,
+    "CoresPerSocket": 32,
+    "ThreadsPerCore": 1,
+    "RealMemory": 250000
+  }
+}

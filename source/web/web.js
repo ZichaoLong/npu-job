@@ -1,0 +1,154 @@
+'use strict';
+const byId = id => document.getElementById(id);
+const set = (id, value) => { byId(id).textContent = value; };
+const textNode = (tag, value) => { const element=document.createElement(tag); element.textContent=value; return element; };
+const asTime = at => at == null || at < 0 ? '—' : new Date(at*1000).toLocaleTimeString('zh-CN',{hour12:false});
+function ids(mask) {
+    const devices = [];
+    for (let id = 0; mask > 0; id++, mask = Math.floor(mask / 2)) {
+        if (mask % 2) devices.push(id);
+    }
+    return devices;
+}
+const span = seconds => seconds == null || seconds < 0 ? '不限' : seconds < 60 ? Math.round(seconds)+'s' : seconds < 3600 ? (seconds/60).toFixed(1)+'m' : (seconds/3600).toFixed(1)+'h';
+const stateName = j => j.allocation_state || ({pending:'等待',restore:'补保障',starting:'待节点接单',running:j.loan?'临时回填':'正式持卡',saving:'保存',ending:'交还'})[j.state]||j.state;
+const preferenceText = job => (job.preference_reason || '').replace('，脚本 ', '，脚本作业 ');
+function guaranteeText(job) {
+    const remaining = job.award >= 0 ? (job.tier === 1 ? '不限' : span(job.remaining)) : '';
+    const current = job.current_guarantee ? '当前保障 ' + remaining : remaining;
+    return [current, job.prefer_next ? '下轮首选' : ''].filter(Boolean).join(' · ') || '—';
+}
+const humanGiB = n => n == null ? '—' : (n/1073741824).toFixed(1)+' GiB';
+let latest=null, selected=null, loading=false;
+function page() {
+    const guide=location.hash.startsWith('#guide');
+    byId('overview').hidden=guide; byId('guide').hidden=!guide;
+    for (const id of ['overview','guide']) {
+        const link=byId('tab-'+id);
+        if ((id==='guide')===guide) link.setAttribute('aria-current','page');
+        else link.removeAttribute('aria-current');
+    }
+    document.title='NPU 作业 · '+(guide?'使用手册':'集群概览');
+    if (guide && location.hash!=='#guide') document.getElementById(location.hash.slice(1))?.scrollIntoView();
+}
+function renderJobs() {
+    if (!latest) return;
+    const q=latest.queue, filter=byId('state').value, term=byId('query').value.trim().toLowerCase();
+    const jobs=q.jobs.filter(j=>(!filter || filter===(j.state==='starting'?'starting':j.mask?'active':'queued')) && (!term || (j.user+' '+j.key).toLowerCase().includes(term)));
+    const table=byId('jobs'); table.replaceChildren();
+    for (const j of jobs) {
+        const row=document.createElement('tr'); const id=textNode('button',j.key);
+        id.type='button'; id.addEventListener('click',()=>{selected=j.key;renderDetail();});
+        const cell=document.createElement('td');cell.append(id);row.append(cell);
+        const waiting = [j.rank ? j.lane+'队 #'+j.rank : '', j.reason,j.interactive?preferenceText(j):(j.deferrals?'交互让位 '+j.deferrals+'/'+q.rules.deferrals:'')].filter(Boolean).join(' · ');
+        for (const value of [j.user,j.qos,j.interactive?'交互':'脚本作业',stateName(j),ids(j.mask||j.fixed).join(', ')||'任意 '+j.n,guaranteeText(j),waiting||'—']) row.append(textNode('td',value));
+        table.append(row);
+    }
+    byId('empty').hidden=jobs.length>0;
+    set('empty',q.jobs.length?'没有匹配的作业':'当前没有调度作业');
+    renderDetail();
+}
+function renderDetail() {
+    const job=latest?.queue.jobs.find(j=>j.key===selected);
+    byId('detail').hidden=!job;
+    if (!job) return;
+    set('detailTitle','Job '+job.key+' · '+job.user);
+    const list=byId('detailFields');list.replaceChildren();
+    const rules=latest.queue.rules, user=job.user_counts;
+    const fields=[
+        ['状态',stateName(job)+' · '+(job.interactive?'交互':'脚本作业')+' · '+(job.backfill?'接受回填':'关闭回填')],
+        [job.state==='starting'?'启动预留':'分配与请求',ids(job.mask).join(', ')||'等待 '+(ids(job.fixed).join(', ')||'任意 '+job.n)],
+        ['上次 Device',ids(job.previous).join(', ')||'—'],
+        ...(user && 'current_guarantee' in user ? [['此用户的保障','当前 '+(user.current_guarantee||'无')+' · 下轮首选 '+(user.next_preference||'无')]] : []),
+        ['同档参考顺位',job.rank==null?'—':job.lane+' #'+job.rank+' · '+job.age_reason],
+        ['本轮保障外 / 中断',Number(job.borrowed).toFixed(3)+' 卡时 / '+job.cuts+' 次'],
+        ['累计持卡 / 硬时限余额',span(job.held)+' / '+span(job.budget)],
+        ['预计具备条件',asTime(job.earliest_if_unchanged)],['保存截止',asTime(job.deadline)],
+        ['公平分', ['W','U','C','S'].map(k=>k+' '+Number(job[k]).toFixed(2)).join('  ·  ')],
+        ['当前阻塞',(job.blockers||[]).map(v=>'Job '+v.job+' / Device '+v.devices.join(',')+' · '+(v.condition||v.state)).join('，')||job.reason||'—'],
+        ['回填窗口',(job.loan_windows||[]).map(v=>'Job '+v.job+' / Device '+v.devices.join(',')).join('，')||'—'],
+        ['队龄',job.age_reason],
+        ...(job.interactive ? [['交互优先',preferenceText(job)||'按普通规则或等待整组设备']] :
+                              [['为同档交互让位',job.deferrals+'/'+rules.deferrals+' 次']]),
+        ...(user ? [['属主计数','未结束 '+user.unfinished+'/'+rules.unfinished+' · 并发上限 '+rules.running+'（持卡 '+user.held+'，启动预留 '+user.starting+'，交接预留 '+user.handoff+'） · 计时 '+user.aging+'/'+rules.aging]] : []),
+        ...(job.retry_at>latest.queue.at ? [['下次启动复查',asTime(job.retry_at)]] : []),
+        ['交还后',job.next_queue||'—']
+    ];
+    for(const [name,value] of fields) list.append(textNode('dt',name),textNode('dd',value));
+}
+function renderGuide(rules, webPort) {
+    set('tunnel', 'ssh -N -L 127.0.0.1:8788:127.0.0.1:' + (webPort || 8788) + ' <user>@<ip>');
+    const groups = [];
+    for (const [index, seconds] of rules.guarantees.entries()) {
+        const previous = groups[groups.length - 1];
+        if (previous && previous.seconds === seconds) previous.last = index + 1;
+        else groups.push({ first: index + 1, last: index + 1, seconds });
+    }
+    const rows = groups.map(({ first, last, seconds }) => {
+        const row = document.createElement('tr');
+        const cards = textNode('th', first === last ? first : first + '–' + last);
+        cards.scope = 'row';
+        const duration = seconds % 3600 === 0 ? seconds / 3600 + ' 小时' : seconds / 60 + ' 分钟';
+        row.append(cards, textNode('td', duration));
+        return row;
+    });
+    byId('guarantees').replaceChildren(...rows);
+    set('limit-total', rules.unfinished);
+    set('limit-running', rules.running);
+    set('limit-aging', rules.aging);
+    set('score', rules.formula);
+    set('half-life', rules.half_life);
+    set('save-grace', rules.grace);
+    const display={...rules,devices:rules.guarantees.length,target_minutes:rules.terminal_target/60,
+        interactive_minutes:rules.interactive_seconds/60,window_hours:rules.deferral_window/3600};
+    document.querySelectorAll('[data-rule]').forEach(el=>{
+        const value=display[el.dataset.rule];
+        el.textContent=Number.isFinite(value)?value:'—';
+    });
+}
+function render(data) {
+    const previous = latest;
+    latest=data;
+    const q=data.queue,h=data.hardware,count=q.device_count,active=q.jobs.filter(j=>j.mask),holders=new Map();
+    active.forEach(j=>ids(j.mask).forEach(i=>holders.set(i,j)));
+    set('cluster',q.cluster||'Slurm');set('node',q.node||'—');set('stamp','队列 '+asTime(q.at));
+    set('health',data.queue_stale?'快照已过期':q.frozen?'分配已暂停':'调度在线');
+    byId('health').classList.toggle('warn',data.queue_stale||q.frozen);
+    const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
+    set('allocated',(holders.size-reserved)+' / '+count);set('capacity','启动预留 '+reserved+' · 可调度 '+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
+    set('running',active.length-starting.length);set('startingCount','另有 '+starting.length+' 份待节点接单');set('waiting',q.jobs.length-active.length);set('restoring','其中 '+q.jobs.filter(j=>j.state==='restore').length+' 份待补保障');
+    const hostFresh=h && data.at-h.at<=75;
+    set('mem',hostFresh?humanGiB(h.memory.MemAvailable):'—');set('load',hostFresh?'CPU '+h.cpu_total+' 核 · 1m 负载 '+h.load_1m.toFixed(1):'主机采样待更新');
+    set('hardwareTime',data.hardware_stale?'驱动采样不可用或过期':'驱动采样 '+asTime(h.at));
+    const stats=new Map((!data.hardware_stale?h.devices:[]).map(d=>[d.id,d]));
+    const cells=byId('devices');cells.replaceChildren();
+    for(let i=0;i<count;i++){
+        const card=document.createElement('article');const owner=holders.get(i),down=q.offline.includes(i),s=stats.get(i);
+        card.className='device'+(owner?' on':down?' down':'');
+        card.append(textNode('b',String(i).padStart(2,'0')),textNode('span',owner?(owner.state==='starting'?'启动预留 · ':'')+owner.user+' · #'+owner.key:down?'维护':'可调度'),
+            textNode('small','HBM '+(s?.hbm_mib?(s.hbm_mib[0]/1024).toFixed(1)+' GiB':'—')),
+            textNode('small','Core '+(s?.core!=null?s.core+'%':'—')+' · 进程 '+(s?.processes??'—')));
+        cells.append(card);
+    }
+    if (!previous || previous.web_port !== data.web_port || JSON.stringify(previous.queue.rules) !== JSON.stringify(q.rules)) {
+        renderGuide(q.rules, data.web_port);
+    }
+    set('version','站点策略 '+q.version);renderJobs();
+}
+async function refresh() {
+    if (loading) return;
+    loading=true;
+    try {
+        const response=await fetch('api/status',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+        if (!response.ok) throw new Error();
+        render(await response.json());
+    } catch {
+        set('health','状态服务不可用');byId('health').classList.add('warn');
+        set('hardwareTime','采样连接中断');if(!latest) set('empty','暂时无法读取队列');
+    } finally { loading=false; }
+}
+byId('query').addEventListener('input',renderJobs);byId('state').addEventListener('change',renderJobs);
+byId('close').addEventListener('click',()=>{selected=null;renderDetail();});
+window.addEventListener('hashchange',page);page();refresh();
+setInterval(()=>{if(!document.hidden) refresh();},5000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) refresh();});
