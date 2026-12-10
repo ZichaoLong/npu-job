@@ -65,6 +65,18 @@ class NativeRecords(unittest.TestCase):
                     cli.enter_job(args, argparse.ArgumentParser())
             self.assertEqual(launch.call_count, 1)
 
+    def test_empty_terminal_array_master_with_split_peer(self):
+        master = record(80, array_job_id=optional(80), array_task_string="",
+                        array_max_tasks=optional(1), job_state=["CANCELLED"])
+        split = record(81, array_job_id=optional(80), array_task_id=optional(2))
+        jobs = rows(response(master, split, record(90)))
+        self.assertEqual(set(jobs), {"80_2", "90"})
+        self.assertEqual(jobs["80_2"]["ArrayTaskThrottle"], 1)
+        self.assertEqual(rows(response(master)), {})
+        master["job_state"] = ["PENDING"]
+        with self.assertRaises(ValueError):
+            rows(response(master))
+
     def test_connect_checks_record_owner_and_state(self):
         for uid, state in ((72, ["RUNNING"]), (71, ["RUNNING", "COMPLETING"])):
             data = response(record(74, user_id=uid, job_state=state))

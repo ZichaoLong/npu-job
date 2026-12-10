@@ -16,13 +16,11 @@ import time
 
 from policy import ALL, GUARANTEE, GRACE_SECONDS, MAX_JOBS, MAX_RUNNING, START_REVIEW_SECONDS, OCCUPIED, Job, Policy, ids, public_rules, qos_name
 
-from native_jobs import rows
+from native_jobs import TERMINAL, rows
 from settings import SITE
 from common import BASE, BIN, POLICY_VERSION, RUN, dispatch_lock, publish
 import node
 import reporting
-
-TERMINAL = {"COMPLETED","CANCELLED","FAILED","TIMEOUT","NODE_FAIL","OUT_OF_MEMORY","PREEMPTED","BOOT_FAIL","DEADLINE","REVOKED"}
 
 
 def cmd(program,*args):

@@ -3,6 +3,8 @@ import json
 import re
 
 
+TERMINAL = {"COMPLETED","CANCELLED","FAILED","TIMEOUT","NODE_FAIL","OUT_OF_MEMORY","PREEMPTED","BOOT_FAIL","DEADLINE","REVOKED"}
+
 # scontrol's printed state gives these flags precedence over the base state.
 DISPLAY_FLAGS = (
     "COMPLETING", "STAGE_OUT", "CONFIGURING", "EXPEDITING", "RESIZING",
@@ -52,6 +54,11 @@ def rows(text):
         if throttle:
             limits[array] = throttle
         task = number(job["array_task_id"])
+        # Slurm retains a terminal array master after the last grouped element
+        # is cancelled. It still carries the array throttle but has no task ID.
+        if (row["JobId"] == array and task is None and job["array_task_string"] == ""
+                and row["JobState"] in TERMINAL):
+            continue
         tasks = (task,) if task is not None else index_list(job["array_task_string"])
         for idx in tasks:
             records[f"{array}_{idx}"] = row
