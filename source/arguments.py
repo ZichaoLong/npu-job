@@ -1,0 +1,128 @@
+"""Argument definitions shared by the client, administration and Bash completion."""
+import argparse
+import re
+
+from policy import INTERACTIVE_SECONDS, QOS
+
+
+def duration(raw):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", raw)
+    if not match:
+        raise argparse.ArgumentTypeError("时长可用 40m、2h、90s、1d")
+    value = int(float(match[1]) * {"": 60, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]])
+    if value <= 0:
+        raise argparse.ArgumentTypeError("时长必须大于零")
+    return value
+
+
+FORMAT = argparse.RawDescriptionHelpFormatter
+JOBID = "队列中的作业编号，也可填写数组元素编号，例如 123_4"
+TIERS = ("3  可选 standard\n"
+         "2  可选 standard、priority\n"
+         "1  可选 standard、priority、primary-wait、primary-preempt\n"
+         "所有账户提交时默认使用 standard。永久一档限站点 owners 名单。\n"
+         "临时使用主用档可运行 npu-job admin grant USER，结束后用 revoke 撤回。")
+
+
+def commands(parser):
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action.choices
+    return {}
+
+
+def add(group, name, summary, *, detail=None, examples=()):
+    epilog = "示例\n  " + "\n  ".join(examples) if examples else None
+    return group.add_parser(name, help=summary, description=detail or summary,
+                            epilog=epilog, formatter_class=FORMAT)
+
+
+def admin_commands(parser):
+    group = parser.add_subparsers(dest="action", title="管理命令", metavar="COMMAND", required=True)
+    enroll = add(group, "enroll", "登记系统账户，或修改已登记账户的基础档位",
+                 detail="新登记的账户默认关闭提交。重新登记会保留已有的开放状态和临时授权。\n\n" + TIERS,
+                 examples=("npu-job admin enroll USER --tier 2", "npu-job admin open USER"))
+    enroll.add_argument("user", metavar="USER", help="已存在的开发账户名")
+    enroll.add_argument("--tier", type=int, required=True, choices=(1, 2, 3),
+                        help="基础档位，决定这个账户可以选用哪些作业 QoS")
+    for name, summary, detail in (
+        ("open", "允许已登记账户提交新作业", "开放新提交，沿用已登记的档位和授权。首次使用先运行 enroll。"),
+        ("close", "关闭该账户的新提交", "关闭新提交。已经提交的作业可继续排队或运行。"),
+        ("grant", "临时授予主用档权限", "为已登记的二档或三档账户增加 priority 和两种主用 QoS，持续到管理员执行 revoke。提交开关单独由 open、close 管理。"),
+        ("revoke", "撤回临时授权，恢复基础档位", "以后排队和重排时按基础档位分配。已由节点接单的本轮作业继续运行。"),
+        ("preview", "查看一个账户的授权和活动作业", "输出中 account 的三个值依次是基础档位、是否临时授权、是否开放提交。"),
+    ):
+        add(group, name, summary, detail=detail).add_argument("user", metavar="USER", help="系统账户名")
+    add(group, "accounts", "列出登记账户、提交开关、默认和可选 QoS")
+    add(group, "status", "查看调度快照、队列及排空的设备")
+    add(group, "audit", "核对队列、设备分配与实际运行状态")
+    report = add(group, "report", "汇总等待时间、抢占恢复、回填和设备用量")
+    report.add_argument("--hours", type=int, default=168, metavar="HOURS", help="向前统计的小时数，默认 168")
+    report.add_argument("--include-tests", action="store_true", help="统计范围包含历史试运行时段")
+    add(group, "pause", "暂停发放新的设备分配")
+    add(group, "resume", "恢复发放新的设备分配")
+    for name, summary in (("drain", "停止向指定设备发放新分配"), ("undrain", "允许指定设备重新参与分配")):
+        add(group, name, summary).add_argument("ids", metavar="ID[,ID…]", help="宿主逻辑 Device ID，以逗号分隔")
+    add(group, "recall", "召回一个运行中的作业，按规则交还设备").add_argument("job", metavar="JOBID", help=JOBID)
+    backup = add(group, "backup", "备份调度状态和账本")
+    backup.add_argument("folder", metavar="DIR", help="要创建的备份目录")
+    backup.add_argument("--cold", action="store_true", help="队列排空并暂停调度后，制作可用于完整恢复的冷备份")
+    add(group, "restore", "从冷备份离线恢复已排空的站点").add_argument(
+        "folder", metavar="DIR", help="root 所有的私有冷备份目录")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="npu-job", description="提交 NPU 作业，查看队列和设备分配。",
+                                     formatter_class=FORMAT, epilog="常用示例\n"
+                                     "  npu-job submit -n 2 -- python ./train.py\n"
+                                     "  npu-job submit --interactive\n"
+                                     "  npu-job queue --watch\n"
+                                     "  npu-job help admin enroll")
+    group = parser.add_subparsers(dest="action", title="命令", metavar="COMMAND", required=True)
+    submit = add(group, "submit", "提交脚本作业或交互作业",
+                 detail="脚本作业执行 -- 后的命令。交互作业用 --interactive 打开终端。\n\n"
+                        "standard 是默认档，priority 可抢占 standard。\n"
+                        "primary-wait 以主用档等待空卡，primary-preempt 可主动抢占较低档。",
+                 examples=("npu-job submit -n 2 -- python ./train.py",
+                           "npu-job submit --interactive --time 30m"))
+    submit.add_argument("--interactive", "--shell", action="store_true",
+                        help=f"获配后打开交互终端，最长 {INTERACTIVE_SECONDS // 60} 分钟")
+    devices = submit.add_mutually_exclusive_group()
+    devices.add_argument("-n", "--npus", type=int, metavar="N", help="申请 N 个逻辑 Device，默认 1 个")
+    devices.add_argument("--device-ids", metavar="ID[,ID…]", help="申请指定的一组设备，例如 0,1")
+    submit.add_argument("--qos", choices=tuple(QOS), default="standard", help="按账户授权选择作业 QoS，默认 standard")
+    submit.add_argument("--time", type=duration, metavar="DURATION", help="累计持卡时限，例如 30m 或 2h。省略单位按分钟")
+    submit.add_argument("--no-backfill", action="store_true", help="仅等待正式轮次，放弃提前借用空卡")
+    submit.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                        help="在 -- 后填写启动命令及参数。脚本作业重排后会再次执行这条命令")
+    queue = add(group, "queue", "查看所有活动作业及等待原因")
+    queue.add_argument("--watch", action="store_true", help="在终端每两秒刷新，按 Ctrl-C 退出")
+    status = add(group, "status", "查看硬件占用与作业分配概览")
+    show = add(group, "show", "查看指定作业的名次、保障余额和阻塞原因")
+    show.add_argument("job", metavar="JOBID", help=JOBID)
+    for command in (queue, status, show):
+        command.add_argument("--json", action="store_true", help="输出一次 JSON 快照")
+    connect = add(group, "connect", "进入本人已获配且正在运行的作业",
+                  examples=("npu-job connect JOBID", "npu-job connect JOBID -- python -V"))
+    connect.add_argument("--node", metavar="NODE", help="选择该作业分配到的节点，写在 JOBID 前")
+    connect.add_argument("job", metavar="JOBID", help=JOBID)
+    connect.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
+                         help="在 -- 后填写要执行的命令。省略时打开交互 Bash")
+    for name, summary in (
+        ("hold", "暂时挂起本人正在排队或等待恢复的作业"),
+        ("resume", "让本人已挂起的作业恢复排队"),
+        ("prefer", "指定本人下一份正式保障优先给哪个 standard 或 priority 作业"),
+        ("cancel", "取消本人指定的作业"),
+    ):
+        add(group, name, summary).add_argument("job", metavar="JOBID", help=JOBID)
+    add(group, "devices", "在作业内核对宿主和应用所见的设备编号")
+    add(group, "policy", "查看同档保障时长、排队分和交互作业规则")
+    admin = add(group, "admin", "管理账户准入、设备分配和备份",
+                detail="enroll 登记基础档位，open 开放新提交。grant 可授予临时主用档权限。\n"
+                       "管理命令在调度后端由 root 执行。所有用户均可查看帮助。",
+                examples=("npu-job admin enroll USER --tier 3", "npu-job admin open USER",
+                          "npu-job admin accounts"))
+    admin_commands(admin)
+    add(group, "help", "查看指定命令的帮助").add_argument(
+        "topic", nargs="*", metavar="COMMAND", help="例如 submit 或 admin enroll")
+    return parser

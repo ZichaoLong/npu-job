@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 """Public, unprivileged NPU job interface."""
-import argparse
 import json
 import itertools
 import os
@@ -19,21 +18,12 @@ if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     SITE.update(read_site(profile_path))
 
 from native_jobs import rows
-from policy import INTERACTIVE_SECONDS, QOS, public_rules
+from arguments import build_parser, commands
+from policy import INTERACTIVE_SECONDS, public_rules
 import interactive_session
 from status_data import read_queue, read_status
 
 BIN=Path(SITE["client_bin"])
-
-
-def duration(raw):
-    match=re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)",raw)
-    if not match:
-        raise argparse.ArgumentTypeError("use 40m, 2h, 90s or 1d")
-    value=int(float(match[1])*{"":60,"s":1,"m":60,"h":3600,"d":86400}[match[2]])
-    if value<=0:
-        raise argparse.ArgumentTypeError("time must be positive")
-    return value
 
 
 def device_list(mask):
@@ -120,48 +110,33 @@ def gateway(args, argv):
 
 
 def main():
-    parser=argparse.ArgumentParser(prog="npu-job",description="NPU 作业提交与队列 / NPU scheduler")
-    sub=parser.add_subparsers(dest="action",required=True)
-    submit = sub.add_parser("submit", help="提交脚本作业或交互作业 / submit a job")
-    submit.add_argument("--interactive", "--shell", action="store_true",
-                        help=f"提交交互作业，等卡后打开终端，最长 {INTERACTIVE_SECONDS//60} 分钟")
-    devices = submit.add_mutually_exclusive_group()
-    devices.add_argument("-n", "--npus", type=int, help="逻辑 Device 数，默认一张")
-    devices.add_argument("--device-ids", help="宿主 Device ID, e.g. 0,1")
-    submit.add_argument("--qos", choices=tuple(QOS), default="standard", help="作业 QoS（Quality of Service），默认标准档 standard")
-    submit.add_argument("--time", type=duration, help="累计持卡时限 / cumulative time, e.g. 2h")
-    submit.add_argument("--no-backfill", action="store_true", help="仅等正常轮次 / opt out of backfill")
-    submit.add_argument("command", nargs=argparse.REMAINDER)
-    connect=sub.add_parser("connect",help="进入本人正在运行的作业 / attach to an allocation")
-    connect.add_argument("--node",help="target node for a multi-node job")
-    connect.add_argument("job")
-    connect.add_argument("command",nargs=argparse.REMAINDER)
-    status=sub.add_parser("status",help="硬件与作业概览 / hardware and allocations")
-    status.add_argument("--json",action="store_true")
-    queue=sub.add_parser("queue",help="查看队列 / queue")
-    queue.add_argument("--watch",action="store_true")
-    queue.add_argument("--json",action="store_true")
-    sub.add_parser("devices",help="作业内查看宿主与 CANN 编号 / host and local device IDs")
-    sub.add_parser("policy",help="保障表和公平分 / guarantees and queue score")
-    for action,helptext in (("hold","暂停本人排队 / hold"),("resume","恢复本人排队 / release"),
-                            ("prefer","选择本人下轮正式保障作业 / prefer for next guarantee")):
-        sub.add_parser(action,help=helptext).add_argument("job")
-    detail=sub.add_parser("show",help="作业详情 / details")
-    detail.add_argument("job")
-    detail.add_argument("--json",action="store_true")
-    sub.add_parser("cancel",help="取消本人作业 / cancel your job").add_argument("job")
-    sub.add_parser("admin", help="站点管理员操作 / site administration", add_help=False)
+    parser = build_parser()
     argv = sys.argv[1:]
-    if argv[:1] == ["admin"]:
+    if argv[:1] == ["_complete"]:
+        from completion import candidates
+        for item in candidates(parser, argv[1:]):
+            print(item)
+        return
+    if not argv or argv == ["admin"]:
+        argv = [*argv, "--help"]
+    if argv[:1] == ["shell"]:
+        argv = ["submit", "--interactive", *argv[1:]]
+    args = parser.parse_args(argv)
+    if argv[0] == "help":
+        for name in args.topic:
+            child = commands(parser).get(name)
+            if child is None:
+                parser.error("未知的帮助主题 " + name)
+            parser = child
+        parser.print_help()
+        return
+    if argv[0] == "admin":
         if os.geteuid() != 0:
             parser.error("管理操作需要 root 权限")
         program = Path(__file__).with_name("admin.py")
         if not program.is_file():
             parser.error("请在本站调度后端运行管理命令")
         os.execv(sys.executable, [sys.executable, "-EsB", str(program), *argv[1:]])
-    if argv[:1] == ["shell"]:
-        argv = ["submit", "--interactive", *argv[1:]]
-    args = parser.parse_args(argv)
     if SITE["control_ssh"] and args.action in ("submit","connect","show","hold","resume","prefer","cancel"):
         gateway(args, argv)
     if args.action=="connect":

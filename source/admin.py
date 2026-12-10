@@ -1,6 +1,5 @@
 #!/usr/bin/python3 -EsB
 """Root-only, per-account administration of the NPU job scheduler."""
-import argparse
 import contextlib
 import fcntl
 import json
@@ -15,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from arguments import build_parser, commands
 from settings import SITE
 from common import BASE,BIN,RUN,dispatch_lock,publish
 from service import authorized,cmd,entitled,rows,TERMINAL
@@ -315,25 +315,10 @@ def audit():
 
 
 def main():
-    if os.geteuid()!=0:
-        sys.exit("root required")
-    p=argparse.ArgumentParser(prog="npu-job admin")
-    sub=p.add_subparsers(dest="action",required=True)
-    for a in ("status","audit","accounts","pause","resume"): sub.add_parser(a)
-    stats=sub.add_parser("report",help="actual waiting, restores, loans and idle Device-hours")
-    stats.add_argument("--hours",type=int,default=168)
-    stats.add_argument("--include-tests",action="store_true",help="include archived commissioning intervals")
-    q=sub.add_parser("backup")
-    q.add_argument("folder")
-    q.add_argument("--cold",action="store_true",help="checkpoint the drained controller for a full restore")
-    sub.add_parser("restore").add_argument("folder")
-    for a in ("drain","undrain"): sub.add_parser(a).add_argument("ids")
-    for a in ("enroll","open","close","grant","revoke","preview"):
-        q=sub.add_parser(a)
-        q.add_argument("user")
-        if a=="enroll": q.add_argument("--tier",type=int,required=True,choices=(1,2,3))
-    sub.add_parser("recall").add_argument("job")
-    args=p.parse_args()
+    p = commands(build_parser())["admin"]
+    args = p.parse_args()
+    if os.geteuid() != 0:
+        sys.exit("管理操作需要 root 权限")
     action=args.action
     with (PRIVATE/"admin.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)

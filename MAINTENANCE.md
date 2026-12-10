@@ -7,7 +7,7 @@
 | 个人保障、计时、卡时、回收、回填与交互顺序 | `source/policy.py`、`service.py` | `source/tests/` 中的策略用例、队列参照与周回放 |
 | 作业授权、执行、回收回执 | Lua 提交钩子、控制器补丁、`site_grant.h`、`task_npu_job.c`、`node.py` | 隔离安装验证、真实设备验收、`npu-job admin audit` |
 | 驱动清单、应用编号、设备 ACL | `source/adapters/cann.py`、任务插件、`host/devices/`、udev 模板 | 对照每个逻辑 ID、进程归属及核准作业步能打开的设备 |
-| 用户入口 | `source/cli.py`、`source/web/`、`manuals/user.md`、`host/login/` | `npu-job show JOBID`、HTTP 队列、两种交互终端 |
+| 用户入口 | `source/cli.py`、`source/arguments.py`、`source/completion.py`、`source/packaging/npu-job-completion`、`source/web/`、`manuals/user.md`、`host/login/` | `npu-job show JOBID`、HTTP 队列、两种交互终端 |
 | 布局与生命周期 | `source/bundle/`、`source/packaging/`、`host/shared-pool/` | `npu-job-site inventory`、`verify`、隔离退役后的 ACL 与数据库 |
 
 在仓库根执行策略回归和固定种子的周回放。周回放输出到指定目录，可更改 `--devices` 比较容量对等待与利用率的影响。

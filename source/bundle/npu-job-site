@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {}
+SOURCE_POLICIES = {"1.0.0": "1.0.0"}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -265,7 +265,13 @@ class Install:
             new = self.wanted(specs[name]) if name in specs else None
             if signature(self.path(name)) not in (old["signature"], new):
                 raise ValueError("managed file changed: "+name)
-        reload_backend = self.live and "backend" in m
+        # These files are loaded per command or HTTP request. A presentation-only
+        # update of the same policy can run while allocations are active.
+        client_files = {LIB + "/" + name for name in (
+            "arguments.py", "cli.py", "completion.py", "admin.py", "web/index.html")}
+        client_files.update(("/etc/bash_completion.d/npu-job", "/usr/local/share/npu-job.md"))
+        client_only = SOURCE_POLICIES[source] == POLICY_VERSION and previous.keys() <= client_files
+        reload_backend = self.live and "backend" in m and not client_only
         gate = self.path("/var/lib/npu-job-scheduler/admission/maintenance")
         if m["phase"] == "installed":
             if reload_backend:
@@ -282,7 +288,11 @@ class Install:
                 fcntl.flock(admin_lock, fcntl.LOCK_EX)
                 backend.run("systemctl","stop","npu-job-scheduler.service")
 
-            for name, old in previous.items():
+            # Publish new helper modules before their callers; remove them last on revert.
+            additions = [name for name, old in previous.items() if old["signature"] is None]
+            existing = [name for name, old in previous.items() if old["signature"] is not None]
+            for name in (existing + additions if revert else additions + existing):
+                old = previous[name]
                 dest = self.path(name)
                 new = self.wanted(specs[name]) if name in specs else None
                 expected = old["signature"] if revert else new
@@ -316,7 +326,7 @@ class Install:
                 else:
                     raise ValueError("watchdog heartbeat after reload is unavailable")
                 backend.run("systemctl","start","npu-job-scheduler.service")
-        if self.live:
+        if self.live and not client_only:
             backend.run("systemctl","restart","npu-job-web.service")
         for attempt in range(24):
             try:

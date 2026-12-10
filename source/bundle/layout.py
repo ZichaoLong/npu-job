@@ -8,7 +8,7 @@ from settings import validate_site
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 RPM_NAME = "slurm-npu-job-25.11.9-1.product.aarch64"
 RPM_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 LIB = "/usr/local/lib/npu-job-scheduler"
@@ -20,7 +20,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
                  "slurmd.service", "npu-job-scheduler.service"]
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
-CLIENT = "cli notice native_jobs devices policy settings status_data examples-checkpoint interactive_session".split()
+CLIENT = "arguments cli completion notice native_jobs devices policy settings status_data examples-checkpoint interactive_session".split()
 BACKEND = "admin common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 

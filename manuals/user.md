@@ -21,7 +21,7 @@ npu-job submit -n 2 -- python ./train.py
 | 进入本人已获配的作业 | `npu-job connect JOBID` |
 | 暂停排队、恢复排队、取消作业 | `npu-job hold JOBID`、`npu-job resume JOBID`、`npu-job cancel JOBID` |
 
-用提交返回的编号替换 `JOBID`。省略卡数默认申请一张。指定多个 Device 会等整组齐备。在作业终端里用 `npu-job devices` 核对宿主 ID 和应用所见的本地编号。
+用提交返回的编号替换 `JOBID`，或在 Bash 按 Tab 补全。用 `npu-job help 命令` 查看参数和示例。省略卡数默认申请一张。指定多个 Device 会等整组齐备。在作业终端里用 `npu-job devices` 核对宿主 ID 和应用所见的本地编号。
 
 交互提交有独立 JobID，等卡时可以在另一终端查看详情。等到 10 分钟仍未启动时可以继续等，也可按 Ctrl-C 取消。获配后输入 `exit` 结束交互作业。如果已有合适的运行作业，`connect` 在该作业内另开终端，共用它的卡和时限。退出附加终端后，原作业继续运行。
 

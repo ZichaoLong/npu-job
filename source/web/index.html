@@ -30,7 +30,7 @@
         <pre><code>npu-job status
 npu-job queue --watch
 npu-job show JOBID</code></pre>
-        <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
+        <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
       </article>
       <article id="guide-connect">
         <h2>进入已有作业</h2>
