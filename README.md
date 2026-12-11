@@ -1,11 +1,11 @@
 # NPU Job
 
-NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚本作业。空闲时允许借用整池设备，忙时优先兑现已授予的连续使用时间，再按档位、等待时间和近期用量轮转。标准档和优先档每人同时有一份正式保障，同档交互作业可以获得次数有限的优先机会。用户用 `npu-job` 提交和查看作业，网页显示同一份队列、设备分配和保障余额。
+NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚本作业。空闲时可以借用整池设备，忙时按作业的 QoS、剩余保障、等待时间和实际用量分配。每个账户的 `standard` 和 `priority` 作业合计最多有一份享受正式保障，同档交互作业可以在规定的让位次数内先启动。用户用 `npu-job` 提交和查看作业，网页显示同一份队列、设备分配和保障余额。
 
 | 想了解什么 | 入口 |
 |---|---|
 | 提交脚本作业、进入交互终端、查看为何还在等 | [用户手册](manuals/user.md) |
-| 优先偏好、公平性，以及每项承诺的具体算法 | [两层产品设计](manuals/design.md) |
+| 调度偏好、公平性和详细规则 | [两层产品设计](manuals/design.md) |
 | 准备驱动、设备权限，选择 CPU 和主存策略 | [主机设置](manuals/host.md) |
 | 安装、启动、卸载原生 Slurm 和 NPU Job | [安装手册](source/bundle/README.md) |
 | 准入、备份、恢复和维护已有部署 | [管理员手册](manuals/admin.md) |
@@ -20,9 +20,9 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 从 [GitHub Releases](https://github.com/ZichaoLong/npu-job/releases/latest) 下载发行归档和同名 SHA-256 文件，或在对应标签的干净克隆中生成离线发行包。构建归档需要 Python 3.9+、GNU tar 和 gzip。
 
 ```bash
-git checkout v1.1.2
+git checkout v1.1.3
 python3 -B source/bundle/build.py dist
-(cd dist && sha256sum -c npu-job-site-1.1.2.tar.gz.sha256)
+(cd dist && sha256sum -c npu-job-site-1.1.3.tar.gz.sha256)
 ```
 
 管理员在独立目录解包，按主机设置手册准备驱动、ACL、MUNGE 和 MariaDB，把 `profiles/standalone.json` 复制为部署清单并填写实际值。在解包目录运行以下命令。安装器启动服务，`verify` 核对 Slurm、设备授权和网页快照。

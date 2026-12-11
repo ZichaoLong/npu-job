@@ -2,7 +2,7 @@
 import argparse
 import re
 
-from guide import EXAMPLES
+from guide import EXAMPLES, qos_help
 from policy import INTERACTIVE_SECONDS, QOS
 
 
@@ -21,8 +21,8 @@ JOBID = "队列中的作业编号，也可填写数组元素编号，例如 123_
 TIERS = ("3  可选 standard\n"
          "2  可选 standard、priority\n"
          "1  可选 standard、priority、primary-wait、primary-preempt\n"
-         "所有账户提交时默认使用 standard。永久一档限站点 owners 名单。\n"
-         "临时使用主用档可运行 npu-job admin grant USER，结束后用 revoke 撤回。")
+         "所有账户提交时默认使用 standard。--tier 1 仅限站点 owners 名单中的账户。\n"
+         "如需临时授权使用 primary-wait 和 primary-preempt，可用 npu-job admin grant USER，结束后用 revoke 撤回。")
 
 
 def commands(parser):
@@ -49,7 +49,7 @@ def admin_commands(parser):
     for name, summary, detail in (
         ("open", "允许已登记账户提交新作业", "开放新提交，沿用已登记的档位和授权。首次使用先运行 enroll。"),
         ("close", "关闭该账户的新提交", "关闭新提交。已经提交的作业可继续排队或运行。"),
-        ("grant", "临时授予主用档权限", "为已登记的二档或三档账户增加 priority 和两种主用 QoS，持续到管理员执行 revoke。提交开关单独由 open、close 管理。"),
+        ("grant", "临时授权账户使用全部四个 QoS", "允许基础档位为 2 或 3 的账户选择 priority、primary-wait 和 primary-preempt，直到管理员执行 revoke。提交开关由 open、close 管理。"),
         ("revoke", "撤回临时授权，恢复基础档位", "以后排队和重排时按基础档位分配。已由节点接单的本轮作业继续运行。"),
         ("preview", "查看一个账户的授权和活动作业", "输出中 account 的三个值依次是基础档位、是否临时授权、是否开放提交。"),
     ):
@@ -79,8 +79,7 @@ def build_parser():
     group = parser.add_subparsers(dest="action", title="命令", metavar="COMMAND", required=True)
     submit = add(group, "submit", "提交脚本作业或交互作业",
                  detail="脚本作业执行 -- 后的命令。交互作业用 --interactive 打开终端。\n\n"
-                        "standard 是默认档，priority 可抢占 standard。\n"
-                        "primary-wait 以主用档等待空卡，primary-preempt 可主动抢占较低档。",
+                        "可按账户授权选择作业 QoS\n" + qos_help(),
                  examples=(EXAMPLES["script"],
                            "npu-job submit --interactive --time 30m"))
     submit.add_argument("--interactive", "--shell", action="store_true",
@@ -116,7 +115,7 @@ def build_parser():
     add(group, "devices", "在作业内核对宿主和应用所见的设备编号")
     add(group, "policy", "查看同档保障时长、排队分和交互作业规则")
     admin = add(group, "admin", "管理账户准入、设备分配和备份",
-                detail="enroll 登记基础档位，open 开放新提交。grant 可授予临时主用档权限。\n"
+                detail="enroll 登记基础档位，open 开放新提交。grant 可临时授权账户使用全部四个 QoS。\n"
                        "管理命令在调度后端由 root 执行。所有用户均可查看帮助。",
                 examples=("npu-job admin enroll USER --tier 3", "npu-job admin open USER",
                           "npu-job admin accounts"))

@@ -30,4 +30,4 @@ NPU_TEST_RESOURCES=shared bash qualification/live-role.sh launch "$PWD"
 
 ## 用户文档
 
-简明网页由 `source/web/index.html` 排版，站点规则从队列快照读取。CLI 和网页的常用命令示例在 `source/guide.py`。可携带的 Markdown 手册由 `manuals/user.md.in`、这些示例和调度器的 `public_rules()` 生成。“规则与示例”网页直接从两层设计文档的用户相关章节生成。修改后，在安装了 markdown-it-py 的开发环境运行 `python3 -B tools/render-guides.py`，用 `--check` 检查，并一同提交生成结果。安装发行包只需既有的运行依赖。
+四个 QoS 的简明说明和常用命令示例统一维护在 `source/guide.py`。终端直接读取它们。简明网页在 `source/web/index.html` 排版，QoS 列表由生成器更新，站点数值由队列快照提供。Markdown 手册由 `manuals/user.md.in`、共享说明和示例以及调度器的 `public_rules()` 生成。“规则与示例”网页直接从两层设计文档的用户相关章节生成。修改后，在安装了 markdown-it-py 的开发环境运行 `python3 -B tools/render-guides.py`，用 `--check` 检查，并一同提交生成结果。安装发行包只需既有的运行依赖。

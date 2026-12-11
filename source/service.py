@@ -540,18 +540,18 @@ class Service:
                 if not overlap or other is j:
                     continue
                 if other.state == "starting":
-                    condition = "已预留，待节点接单"
+                    condition = "已预留设备，待节点接单"
                 elif other.state in ("saving","ending") and other.deadline>=0:
-                    condition = "交还截止 "+time.strftime("%T",time.localtime(other.deadline))
+                    condition = "须在 "+time.strftime("%T",time.localtime(other.deadline))+" 前交还设备"
                 elif other.tier == 1:
-                    condition = ("主用占用，释放时间未知" if math.isinf(other.budget()) else
-                                 "主用占用，硬时限剩余 %.1fm" % (other.budget()/60))
+                    condition = ("占用，释放时间未知" if math.isinf(other.budget()) else
+                                 "占用，硬时限剩余 %.1fm" % (other.budget()/60))
                 elif other.loan:
-                    condition = "临时回填，等整组可以交接"
+                    condition = "临时借卡，等待整组设备可以交接"
                 else:
-                    condition = ("同档保障剩余 %.1fm" % (other.remaining/60) if other.remaining>0 else "保障外续跑")
+                    condition = ("的同档保障剩余 %.1fm" % (other.remaining/60) if other.remaining>0 else "已用完保障，正在续跑")
                 blocked.append(dict(job=other.key,devices=ids(overlap),tier=other.tier,remaining=other.remaining,
-                                    state=other.state,condition=condition))
+                                    state=other.state,condition=f"{qos(other)} 作业{condition}"))
             next_queue=("交互结束" if j.interactive else "按保障余额优先恢复" if j.remaining>0 and j.award>=0 else
                         "普通队，保留累计有效队龄" if j.loan else "普通队，新一轮队龄")
             items.append(dict(key=j.key,user=pwd.getpwuid(j.uid).pw_name,uid=j.uid,tier=j.tier,mode=j.mode,

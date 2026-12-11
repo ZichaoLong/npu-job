@@ -369,7 +369,7 @@ def main():
             tier,e,o=authorized(pwd.getpwnam(args.user).pw_uid)
             if action=="enroll": tier=args.tier
             if not tier: raise ValueError("enroll this user first")
-            if action=="grant" and tier==1: raise ValueError("already a permanent owner")
+            if action=="grant" and tier==1: raise ValueError("该账户已通过 --tier 1 获准长期使用全部四个 QoS")
             if action in ("grant","revoke"): e=action=="grant"
             if action in ("open","close"): o=action=="open"
             result=save_account(args.user,tier,e,o)

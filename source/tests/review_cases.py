@@ -2,6 +2,7 @@
 import contextlib
 import json
 import math
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -101,6 +102,24 @@ class ReviewCases(unittest.TestCase):
         p.advance(2)
         owner = req(p, 4, 14, 1, tier=1, fixed=2)
         self.assertEqual(p.decide(), ("reclaim", owner, 2, [victim]))
+
+    def test_primary_blocker_reports_the_holders_qos_and_hard_limit(self):
+        for mode in ("wait", "preempt"):
+            for hard, release in ((-1, "释放时间未知"), (600, "硬时限剩余 10.0m")):
+                with self.subTest(mode=mode, hard=hard):
+                    policy = Policy()
+                    uid = os.getuid()
+                    launch(policy, req(policy, 1, uid, 1, tier=1, mode=mode, fixed=1, hard=hard), 1)
+                    waiting = req(policy, 2, uid, 1, tier=3, fixed=1)
+                    self.assertIsNone(policy.decide())
+                    backend = service.Service.__new__(service.Service)
+                    backend.p = policy
+                    with patch.object(service, "publish") as publish:
+                        backend.queue()
+                    snapshot = json.loads(publish.call_args.args[1])
+                    job = next(item for item in snapshot["jobs"] if item["key"] == waiting.key)
+                    blocker, = job["blockers"]
+                    self.assertEqual(blocker["condition"], f"primary-{mode} 作业占用，{release}")
 
     def test_personal_and_array_slots_reserved_during_grace(self):
         for array in (False, True):

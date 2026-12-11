@@ -41,19 +41,20 @@
       </article>
       <article id="guide-tier">
         <h2>选择作业 QoS（Quality of Service）</h2>
-        <p>提交时可用 <code>--qos</code> 选择自己获准的档位。</p>
+        <p>提交时用 <code>--qos</code> 选择账户已获准使用的 QoS。</p>
         <dl class="guide-choices">
-          <dt>标准 · 默认</dt><dd><code>--qos standard</code>，同档公平轮转。所有账户省略 <code>--qos</code> 时均使用标准档。</dd>
-          <dt>优先 · 可抢占标准档</dt><dd><code>--qos priority</code>，需要这组卡时可抢占标准档作业。</dd>
-          <dt>主用 · 等空卡</dt><dd><code>--qos primary-wait</code>，享有主用档待遇，等空卡凑齐。</dd>
-          <dt>主用 · 主动抢占</dt><dd><code>--qos primary-preempt</code>，享有主用档待遇，必要时可抢占优先档或标准档作业。若主用等待作业尚未取得整组留位，收回的卡交给发起抢占的作业。</dd>
+          <dt><code>standard</code></dt><dd>所有账户省略 --qos 时的默认选择。同档作业按保障和排队规则轮流用卡。</dd>
+          <dt><code>priority</code></dt><dd>需要这组卡时，可以抢占 standard 作业。</dd>
+          <dt><code>primary-wait</code></dt><dd>等待所需的整组卡空闲。</dd>
+          <dt><code>primary-preempt</code></dt><dd>需要抢占时，先回收 standard 作业的卡，仍缺卡时再考虑 priority 作业。</dd>
         </dl>
+        <p><code>primary-wait</code> 和 <code>primary-preempt</code> 同档，合称 <code>primary</code>。前者仍未获得整组设备的预留时，抢占收回的卡交给发起抢占的作业。</p>
         <pre><code>{{example:priority}}</code></pre>
       </article>
       <article id="guide-time">
         <h2>保障与排队</h2>
-        <p><b>每人同时一份正式保障</b>，标准档和优先档合计。默认谁先按队序正式拿到卡，就保谁。其余作业可临时用空卡，合计最多运行 <span data-rule="running">—</span> 份，有其他作业按规则需要这些卡时交还。</p>
-        <p>想选下一份，用 <code>npu-job prefer JOBID</code>。作业队列显示“当前保障”和“下轮首选”。本轮余额归原作业，首选按自己的队序和设备条件获配一次后自动清除。</p>
+        <p><b>每个账户的 <code>standard</code> 和 <code>priority</code> 作业合计最多有一份享受正式保障。</b>默认按队序给第一份正式获配的作业。其余作业可临时借卡，有其他作业按规则需要时交还。每人合计最多运行 <span data-rule="running">—</span> 份。</p>
+        <p>用 <code>npu-job prefer JOBID</code> 选择下一份希望保障的作业。当前作业保留剩余保障，首选作业仍须按队序等齐设备，正式获配一次后自动清除。队列显示“当前保障”和“下轮首选”。</p>
         <div class="guide-guarantee">
           <div>
             <h3>正式拿到卡后，可以连续用多久？</h3>
@@ -62,13 +63,13 @@
               <thead><tr><th scope="col">申请卡数</th><th scope="col">同档保障</th></tr></thead>
               <tbody id="guarantees"><tr><td colspan="2">等待本站规则</td></tr></tbody>
             </table>
-            <p>主用档（<code>primary-wait</code>、<code>primary-preempt</code>）的脚本作业省略 <code>--time</code> 即可不限时运行。各档交互作业最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
+            <p><code>primary-wait</code> 和 <code>primary-preempt</code> 脚本作业省略 <code>--time</code> 即可不限时运行。各档交互作业最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
           </div>
           <div>
             <h3>什么时候需要交还？</h3>
             <ul>
               <li><b>保障期内</b>，同档作业会等。有抢占权的更高档仍可要求交还。</li>
-              <li><b>保障用完</b>，无人需要这组卡时原地续跑。能让另一份同档作业开工时，调度器可通知交还。优先档和标准档均须等主用档释放，标准档也须等优先档释放。</li>
+              <li><b>保障用完</b>，无人需要这组卡时原地续跑。能让另一份同档作业开工时，调度器可通知交还。<code>standard</code> 须等 <code>priority</code> 或 <code>primary</code> 释放，<code>priority</code> 须等 <code>primary</code> 释放。</li>
               <li><b>达到自选时限</b>，作业结束。脚本作业可省略 <code>--time</code>。若填写，按累计持卡时间扣减，排队期间暂停。从节点接单起算能在已知空当内跑完并交卡的作业，可以提前正式获配。</li>
             </ul>
           </div>
@@ -76,12 +77,12 @@
         <h3>大作业凑卡时，空卡怎么用？</h3>
         <ul>
           <li><b>默认接受回填。</b>前排还在凑卡时，可以先用空卡。临时回填照计卡时，可继续占本人一个计时名额攒队龄，同档保障尚未开始。</li>
-          <li><b>前排需要借卡就能开工时交还。</b>前排能在别的卡上开工，可以继续。正式轮到自己使用手中这组卡时原地转正，从此时起兑现保障。</li>
+          <li><b>收回借出的卡就能让前排作业开工时，需交还。</b>前排能用别的卡时，你可以继续。轮到你的作业正式使用当前这组卡时，原进程继续运行，同档保障从此时起算。</li>
           <li>只想等正式轮次，提交时加 <code>--no-backfill</code>。</li>
         </ul>
         <h3>同档多人在等时，谁先获得机会？</h3>
-        <p>先兑现正式保障内被高档打断的余额。普通队同时照顾等得久、近期用得少、当前持卡少的人。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>{{example:show}}</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
-        <p>脚本作业本轮已能正式开工，才可能为同档交互作业让位。每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多人交互按公平分排，已承诺的整组卡按约兑现。</p>
+        <p>先恢复在正式保障期间被高档抢占的作业，让它用完剩余保障。普通队里，等得久、近期用得少、当前持卡少的人得分较高。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>{{example:show}}</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
+        <p>脚本作业本轮已能正式开工，才可能为同档交互作业让位。每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多份同档交互作业按公平分排，已为前面作业预留的整组卡继续保留。</p>
         <dl class="guide-limits" id="limits">
           <div><dt>未结束作业</dt><dd><b id="limit-total">—</b> 份<small>各档的运行和排队合计</small></dd></div>
           <div><dt>同时运行</dt><dd><b id="limit-running">—</b> 份<small>按作业份数计算</small></dd></div>

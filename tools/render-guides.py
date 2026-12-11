@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the tracked policy reference and the portable Markdown manual."""
+"""Render the user manual, the dashboard QoS descriptions and the detailed rules."""
 import argparse
 from html import escape
 from itertools import groupby
@@ -11,12 +11,12 @@ from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "source"))
-from guide import expand_examples
+from guide import QOS_DESCRIPTIONS, expand_examples
 import settings
 
 # Documentation describes the full supported range, including an uninstalled checkout.
 settings.SITE = dict(settings.defaults(), devices=settings.MAX_DEVICES)
-from policy import public_rules
+from policy import QOS, public_rules
 
 
 def manual():
@@ -32,10 +32,22 @@ def manual():
     table = "\n".join("| " + " | ".join(row) + " |" for row in (
         ["申请的逻辑 Device 数", *labels], ["---", *(["---:"] * len(labels))],
         ["`standard` 和 `priority` 各自的每轮同档保障", *durations]))
-    values = dict(rules, guarantee_table=table, target_minutes=rules["terminal_target"]//60,
+    rows = "\n".join(f"| `{name}` | {description} |" for name, description in QOS_DESCRIPTIONS.items())
+    values = dict(rules, guarantee_table=table, qos_rows=rows, target_minutes=rules["terminal_target"]//60,
                   interactive_minutes=rules["interactive_seconds"]//60, window_hours=rules["deferral_window"]//3600)
     template = (ROOT / "manuals/user.md.in").read_text()
     return re.sub(r"\{\{(\w+)\}\}", lambda m: str(values[m[1]]), expand_examples(template))
+
+
+def overview_page():
+    page = (ROOT / "source/web/index.html").read_text()
+    rows = "\n".join(f"          <dt><code>{escape(name)}</code></dt><dd>{escape(description)}</dd>"
+                     for name, description in QOS_DESCRIPTIONS.items())
+    page, count = re.subn(r'(?<=<dl class="guide-choices">)\n.*?(?=\n        </dl>)',
+                          lambda _: "\n" + rows, page, flags=re.S)
+    if count != 1:
+        raise ValueError("expected one QoS list on the dashboard")
+    return page
 
 
 def rules_page():
@@ -71,7 +83,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    for name, result in (("manuals/user.md", manual()), ("source/web/rules.html", rules_page())):
+    if QOS_DESCRIPTIONS.keys() != QOS.keys():
+        raise SystemExit("document every selectable QoS in source/guide.py")
+    for name, result in (("manuals/user.md", manual()), ("source/web/index.html", overview_page()),
+                         ("source/web/rules.html", rules_page())):
         path = ROOT / name
         if args.check:
             if path.read_text() != result:

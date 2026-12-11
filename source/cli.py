@@ -18,7 +18,7 @@ if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     SITE.update(read_site(profile_path))
 
 from native_jobs import rows
-from guide import web_hint
+from guide import qos_help, web_hint
 from arguments import build_parser, commands
 from policy import INTERACTIVE_SECONDS, public_rules
 import interactive_session
@@ -170,7 +170,8 @@ def main():
         runpy.run_path(str(Path(__file__).with_name("devices.py")))["devices"]()
         return
     if args.action=="policy":
-        print("作业 QoS（Quality of Service）默认使用标准档 standard。可按授权选择 priority、primary-wait、primary-preempt。")
+        print("作业 QoS（Quality of Service）")
+        print(qos_help())
         view=snapshot()
         rules={**public_rules(),**view.get("rules",{})}
         print("当前策略 / policy version",view["version"])
@@ -182,11 +183,12 @@ def main():
             table.append(f"{label} Device {duration_text}")
         print("standard 和 priority 各自的每轮同档保障", " · ".join(table))
         if rules.get("guarantees_per_user") == 1:
-            print("两档每人合计一份正式保障，其余作业可临时用空卡。npu-job prefer JOBID 选择下轮首选，获配一次后自动清除。")
-        print("主用档（primary-wait、primary-preempt）的脚本作业省略 --time 即可不限时运行。")
-        print(f'{rules["formula"]} · U half-life {rules["half_life"]}h')
+            print("每个账户的 standard 和 priority 作业合计最多有一份享受正式保障，其余作业可临时借卡。npu-job prefer JOBID 可指定下次优先保障哪份作业。")
+        print("primary-wait 和 primary-preempt 脚本作业省略 --time 时可以不限时运行。")
+        print(f'普通队排队分 {rules["formula"]} · 近期卡时 U 的半衰期为 {rules["half_life"]} 小时')
         print(f'各档交互作业争取 {rules["terminal_target"]/60:g} 分钟内启动，最长 {rules["interactive_seconds"]/60:g} 分钟，每人 {rules["interactive_limit"]} 份。每份脚本作业全程最多让位 {rules["deferrals"]} 次，同一用户滚动 {rules["deferral_window"]/3600:g} 小时最多 {rules["user_deferrals"]} 次。')
-        print(f'每人 {rules["unfinished"]} unfinished · {rules["running"]} running · {rules["aging"]} earning W · checkpoint grace up to {rules["grace"]}s')
+        print(f'每人最多 {rules["unfinished"]} 份未结束作业，同时最多运行 {rules["running"]} 份，最多 {rules["aging"]} 份累计有效等待时间。')
+        print(f'收到抢占通知后，保存退出的宽限最长为 {rules["grace"]} 秒。')
         return
     if args.action in ("show","cancel","hold","resume","prefer"):
         if not re.fullmatch(r"\d+(?:_\d+)?",args.job):
@@ -234,7 +236,7 @@ def main():
             when=source.get("window")
             print("借用前序 Job",source["job"],"· Device",",".join(map(str,source["devices"])),
                   "· 预计窗口",time.strftime("%F %T",time.localtime(when)) if when is not None else "待前序整组可用")
-        if j.get("prior_jobs"): print("须先兑现的作业",", ".join(j["prior_jobs"]))
+        if j.get("prior_jobs"): print("先分配的作业",", ".join(j["prior_jobs"]))
         if j.get("handoff"): print("已保留运行名额，等待接卡",",".join(map(str,j["handoff"])))
         for v in j.get("blockers",[]):
             print("  Device",",".join(map(str,v["devices"])),"· Job",v["job"],"·",v.get("condition",v["state"]))

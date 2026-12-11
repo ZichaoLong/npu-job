@@ -1,4 +1,4 @@
-"""Examples shared by command help and the operator-independent user guides."""
+"""Examples and QoS descriptions shared by command help and the user guides."""
 import re
 
 EXAMPLES = {
@@ -10,6 +10,17 @@ EXAMPLES = {
     "connect": "npu-job connect JOBID",
     "priority": "npu-job submit --qos priority -n 2 -- python ./train.py",
 }
+
+QOS_DESCRIPTIONS = {
+    "standard": "所有账户省略 --qos 时的默认选择。同档作业按保障和排队规则轮流用卡。",
+    "priority": "需要这组卡时，可以抢占 standard 作业。",
+    "primary-wait": "等待所需的整组卡空闲。",
+    "primary-preempt": "需要抢占时，先回收 standard 作业的卡，仍缺卡时再考虑 priority 作业。",
+}
+
+
+def qos_help():
+    return "\n".join(f"  {name:<16} {description}" for name, description in QOS_DESCRIPTIONS.items())
 
 
 def expand_examples(text):

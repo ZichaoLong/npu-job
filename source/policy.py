@@ -795,7 +795,7 @@ class Policy:
                 missing = [self.jobs[k] for k in starts if k not in alternate and self.jobs[k].tier <= first.tier]
                 if any(j.tier != first.tier or j.interactive or j.state != "pending" or
                        self.order(j)[1] != 2 or not self.may_defer(j, request.uid) for j in missing):
-                    request.preference_reason = "按普通顺序等待，须兑现前序作业或让位额度已满"
+                    request.preference_reason = "按普通顺序等待，前面的作业应先获配或已达到让位次数上限"
                     continue
                 result = self.ordinary_decision(first, request, placement)
                 request.pending_deferrals = [dict(job=j.key, uid=j.uid) for j in missing]
