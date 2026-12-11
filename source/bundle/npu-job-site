@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.0.0": "1.0.0", "1.0.1": "1.0.0", "1.0.2": "1.0.0"}
+SOURCE_POLICIES = {"1.0.0": "1.0.0", "1.0.1": "1.0.0", "1.0.2": "1.0.0", "1.1.0": "1.0.0"}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -268,7 +268,7 @@ class Install:
         # These files are loaded per command or HTTP request. A presentation-only
         # update of the same policy can run while allocations are active.
         client_files = {LIB + "/" + name for name in (
-            "arguments.py", "cli.py", "completion.py", "admin.py", "web/index.html")}
+            "arguments.py", "cli.py", "completion.py", "admin.py", "web/index.html", "web/rules.html", "web/style.css", "web/web.js")}
         client_files.update(("/etc/bash_completion.d/npu-job", "/usr/local/share/npu-job.md"))
         client_only = SOURCE_POLICIES[source] == POLICY_VERSION and previous.keys() <= client_files
         reload_backend = self.live and "backend" in m and not client_only

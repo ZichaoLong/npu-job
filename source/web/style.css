@@ -80,3 +80,4 @@ kbd { font-size: .9em; }
 .rules article { overflow-x: auto; }
 .rules article td, .rules article th { white-space: normal; vertical-align: top; min-width: 7em; }
 .rules article ul, .rules article ol { padding-inline-start: 1.5em; line-height: 1.8; }
+.rules .numeric { text-align: right; }

@@ -8,7 +8,7 @@ from settings import validate_site
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 RPM_NAME = "slurm-npu-job-25.11.9-1.product.aarch64"
 RPM_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 LIB = "/usr/local/lib/npu-job-scheduler"

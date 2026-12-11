@@ -49,7 +49,14 @@ def rules_page():
         anchor = f"topic-{(i+1)//2}"
         menu.append(f'<a href="#{anchor}">{escape(title)}</a>')
         section = section.split("\n## ", 1)[0]
-        body.append(f'<article id="{anchor}"><h2>{escape(title)}</h2>{doc.render(section)}</article>')
+        env = {}
+        tokens = doc.parse(section, env)
+        for token in tokens:
+            if token.type in ("th_open", "td_open") and token.attrGet("style") == "text-align:right":
+                del token.attrs["style"]
+                token.attrSet("class", "numeric")
+        html = doc.renderer.render(tokens, doc.options, env)
+        body.append(f'<article id="{anchor}"><h2>{escape(title)}</h2>{html}</article>')
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>规则与示例 · NPU 作业</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>

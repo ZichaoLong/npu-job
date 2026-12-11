@@ -47,6 +47,8 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(root/"bundle"/("profile-"+role+".json"),release/"profiles"/(role+".json"))
     for f in ("slurm-25.11.9.tar.bz2", RPM_NAME + ".rpm"):
         shutil.copy2(dist / f, release / "artifacts" / f)
+    if (manuals / "user.md.in").is_file():
+        shutil.copy2(manuals / "user.md.in", release / "manuals" / "user.md.in")
     for document in manuals.glob("*.md"):
         shutil.copy2(document, release / "manuals" / document.name)
     shutil.copytree(root.parent / "host", release / "host")
