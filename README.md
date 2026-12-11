@@ -20,9 +20,9 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 从 [GitHub Releases](https://github.com/ZichaoLong/npu-job/releases/latest) 下载发行归档和同名 SHA-256 文件，或在对应标签的干净克隆中生成离线发行包。构建归档需要 Python 3.9+、GNU tar 和 gzip。
 
 ```bash
-git checkout v1.1.1
+git checkout v1.1.2
 python3 -B source/bundle/build.py dist
-(cd dist && sha256sum -c npu-job-site-1.1.1.tar.gz.sha256)
+(cd dist && sha256sum -c npu-job-site-1.1.2.tar.gz.sha256)
 ```
 
 管理员在独立目录解包，按主机设置手册准备驱动、ACL、MUNGE 和 MariaDB，把 `profiles/standalone.json` 复制为部署清单并填写实际值。在解包目录运行以下命令。安装器启动服务，`verify` 核对 Slurm、设备授权和网页快照。

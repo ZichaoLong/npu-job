@@ -19,5 +19,5 @@ def expand_examples(text):
 def web_hint(port, english=False):
     url = f"http://127.0.0.1:{port}/#guide"
     if english:
-        return f"User guide and job status   Forward port {port} with SSH or VS Code, then open {url}"
-    return f"使用手册与作业状态　用 SSH 或 VS Code 转发端口 {port}，再打开 {url}"
+        return f"User guide and job status   Forward {port} via SSH/VS Code, then open {url}"
+    return f"使用手册与作业状态　SSH/VS Code 转发 {port} 后打开 {url}"

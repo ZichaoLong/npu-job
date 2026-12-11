@@ -120,8 +120,8 @@ def main():
         return
     if argv in ([], ["help"], ["--help"], ["-h"]):
         english = os.environ.get("NPU_JOB_LANG") == "en"
-        print(web_hint(SITE["web_port"], english))
         parser.print_help()
+        print("\n" + web_hint(SITE["web_port"], english))
         return
     if argv == ["admin"]:
         argv = [*argv, "--help"]
