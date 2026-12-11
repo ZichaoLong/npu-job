@@ -27,3 +27,7 @@ NPU_TEST_RESOURCES=shared bash qualification/live-role.sh launch "$PWD"
 ```
 
 更新发布时核对可信标签、原生输入哈希、ABI 及安装器支持的源版本。保存用户准入、账本和退役清单。运行服务只加载管理员安装的发行文件。 [原生构建](artifacts/README.md) · [设备验收](manuals/verification.md)
+
+## 用户文档
+
+简明网页由 `source/web/index.html` 排版，站点规则从队列快照读取。CLI 和网页的常用命令示例在 `source/guide.py`。可携带的 Markdown 手册由 `manuals/user.md.in`、这些示例和调度器的 `public_rules()` 生成。“规则与示例”网页直接从两层设计文档的用户相关章节生成。修改后，在安装了 markdown-it-py 的开发环境运行 `python3 -B tools/render-guides.py`，用 `--check` 检查，并一同提交生成结果。安装发行包只需既有的运行依赖。

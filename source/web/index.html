@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>NPU 作业 · 集群概览</title><link rel="stylesheet" href="style.css"><script defer src="web.js"></script></head>
-<body><header><div class="top"><a class="brand" href="#overview"><span class="mark" aria-hidden="true">▦</span>NPU 作业</a><nav aria-label="页面"><a id="tab-overview" href="#overview">集群概览</a><a id="tab-guide" href="#guide">使用手册</a></nav><span id="cluster"></span></div></header>
+<body><header><div class="top"><a class="brand" href="#overview"><span class="mark" aria-hidden="true">▦</span>NPU 作业</a><nav aria-label="页面"><a id="tab-overview" href="#overview">集群概览</a><a id="tab-guide" href="#guide">使用手册</a><a href="rules.html">规则与示例</a></nav><span id="cluster"></span></div></header>
 <main><section id="overview"><div class="title"><div><p class="eyebrow" id="node">—</p><h1>集群概览</h1></div><div class="fresh"><span id="health" role="status">正在读取</span><time id="stamp"></time></div></div>
 <div class="summary"><article><span>实际持卡</span><strong id="allocated">—</strong><small id="capacity"></small></article><article><span>运行作业</span><strong id="running">—</strong><small id="startingCount"></small></article><article><span>排队作业</span><strong id="waiting">—</strong><small id="restoring"></small></article><article><span>主机可用内存</span><strong id="mem">—</strong><small id="load"></small></article></div>
 <section class="panel"><div class="panelhead"><h2>NPU Device</h2><p id="hardwareTime"></p></div><p class="key"><i class="swatch assigned"></i> 已分配 <i class="swatch available"></i> 可调度 <i class="swatch offline"></i> 维护 <span>显存与进程取自驱动</span></p><div id="devices"></div></section>
@@ -21,21 +21,21 @@
         <h2>提交和查看</h2>
         <p>在登录机上进入项目目录。一张卡指一个逻辑 Device。</p>
         <h3>脚本作业</h3>
-        <pre><code>npu-job submit -n 2 -- python ./train.py</code></pre>
+        <pre><code>{{example:script}}</code></pre>
         <p>用 <code>-n 2</code> 或 <code>--npus 2</code> 申请两张卡，获配后执行 <code>python ./train.py</code>。</p>
         <h3>交互作业</h3>
-        <pre><code>npu-job submit --interactive</code></pre>
+        <pre><code>{{example:interactive}}</code></pre>
         <p>等卡时终端显示 JobID 和等待状态，获配后自动打开 Bash，输入 <code>exit</code> 结束作业。每人同时最多 <span data-rule="interactive_limit">—</span> 份未结束交互，可申请 1–<span data-rule="devices">—</span> 个 Device。争取 <span data-rule="target_minutes">—</span> 分钟内打开 Bash，每次最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
         <h3>查看排队情况</h3>
-        <pre><code>npu-job status
-npu-job queue --watch
-npu-job show JOBID</code></pre>
+        <pre><code>{{example:status}}
+{{example:queue}}
+{{example:show}}</code></pre>
         <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
       </article>
       <article id="guide-connect">
         <h2>进入已有作业</h2>
-        <pre><code>npu-job connect JOBID
-npu-job connect JOBID -- pwd</code></pre>
+        <pre><code>{{example:connect}}
+{{example:connect}} -- pwd</code></pre>
         <p>第一条命令在指定作业内新开 Bash。可以输入命令、切换目录，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 中断前台命令，再继续工作。输入 <code>exit</code> 退出这个附加终端，原脚本作业继续。第二条命令执行一次 <code>pwd</code> 后返回。</p>
         <p>同时持有多份作业时，分别用对应的 JobID 进入。在作业终端运行 <code>npu-job devices</code> 核对本次分配的设备。正在排队或重排的作业须等到获配后才能连接。</p>
       </article>
@@ -48,7 +48,7 @@ npu-job connect JOBID -- pwd</code></pre>
           <dt>主用 · 等空卡</dt><dd><code>--qos primary-wait</code>，享有主用档待遇，等空卡凑齐。</dd>
           <dt>主用 · 主动抢占</dt><dd><code>--qos primary-preempt</code>，享有主用档待遇，必要时可抢占优先档或标准档作业。若主用等待作业尚未取得整组留位，收回的卡交给发起抢占的作业。</dd>
         </dl>
-        <pre><code>npu-job submit --qos priority -n 2 -- python ./train.py</code></pre>
+        <pre><code>{{example:priority}}</code></pre>
       </article>
       <article id="guide-time">
         <h2>保障与排队</h2>
@@ -80,7 +80,7 @@ npu-job connect JOBID -- pwd</code></pre>
           <li>只想等正式轮次，提交时加 <code>--no-backfill</code>。</li>
         </ul>
         <h3>同档多人在等时，谁先获得机会？</h3>
-        <p>先兑现正式保障内被高档打断的余额。普通队同时照顾等得久、近期用得少、当前持卡少的人。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>npu-job show JOBID</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
+        <p>先兑现正式保障内被高档打断的余额。普通队同时照顾等得久、近期用得少、当前持卡少的人。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>{{example:show}}</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
         <p>脚本作业本轮已能正式开工，才可能为同档交互作业让位。每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多人交互按公平分排，已承诺的整组卡按约兑现。</p>
         <dl class="guide-limits" id="limits">
           <div><dt>未结束作业</dt><dd><b id="limit-total">—</b> 份<small>各档的运行和排队合计</small></dd></div>

@@ -76,3 +76,7 @@ kbd { font-size: .9em; }
   .guide-limits > div { display: grid; grid-template-columns: 85px minmax(0, 1fr); align-items: baseline; }
   .guide-limits dd { margin-top: 0; }
 }
+
+.rules article { overflow-x: auto; }
+.rules article td, .rules article th { white-space: normal; vertical-align: top; min-width: 7em; }
+.rules article ul, .rules article ol { padding-inline-start: 1.5em; line-height: 1.8; }

@@ -77,7 +77,9 @@ function renderDetail() {
     for(const [name,value] of fields) list.append(textNode('dt',name),textNode('dd',value));
 }
 function renderGuide(rules, webPort) {
-    set('tunnel', 'ssh -N -L 127.0.0.1:8788:127.0.0.1:' + (webPort || 8788) + ' <user>@<ip>');
+    const port = webPort || 8788;
+    set('tunnel', `ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} <user>@<ip>`);
+    set('local-url', `http://127.0.0.1:${port}/`);
     const groups = [];
     for (const [index, seconds] of rules.guarantees.entries()) {
         const previous = groups[groups.length - 1];

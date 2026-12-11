@@ -2,6 +2,7 @@
 import argparse
 import re
 
+from guide import EXAMPLES
 from policy import INTERACTIVE_SECONDS, QOS
 
 
@@ -73,17 +74,14 @@ def admin_commands(parser):
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="npu-job", description="提交 NPU 作业，查看队列和设备分配。",
-                                     formatter_class=FORMAT, epilog="常用示例\n"
-                                     "  npu-job submit -n 2 -- python ./train.py\n"
-                                     "  npu-job submit --interactive\n"
-                                     "  npu-job queue --watch\n"
-                                     "  npu-job help admin enroll")
+                                     formatter_class=FORMAT, epilog="常用示例\n  " + "\n  ".join(
+                                         EXAMPLES[k] for k in ("script", "interactive", "queue", "connect")))
     group = parser.add_subparsers(dest="action", title="命令", metavar="COMMAND", required=True)
     submit = add(group, "submit", "提交脚本作业或交互作业",
                  detail="脚本作业执行 -- 后的命令。交互作业用 --interactive 打开终端。\n\n"
                         "standard 是默认档，priority 可抢占 standard。\n"
                         "primary-wait 以主用档等待空卡，primary-preempt 可主动抢占较低档。",
-                 examples=("npu-job submit -n 2 -- python ./train.py",
+                 examples=(EXAMPLES["script"],
                            "npu-job submit --interactive --time 30m"))
     submit.add_argument("--interactive", "--shell", action="store_true",
                         help=f"获配后打开交互终端，最长 {INTERACTIVE_SECONDS // 60} 分钟")
@@ -103,7 +101,7 @@ def build_parser():
     for command in (queue, status, show):
         command.add_argument("--json", action="store_true", help="输出一次 JSON 快照")
     connect = add(group, "connect", "进入本人已获配且正在运行的作业",
-                  examples=("npu-job connect JOBID", "npu-job connect JOBID -- python -V"))
+                  examples=(EXAMPLES["connect"], "npu-job connect JOBID -- python -V"))
     connect.add_argument("--node", metavar="NODE", help="选择该作业分配到的节点，写在 JOBID 前")
     connect.add_argument("job", metavar="JOBID", help=JOBID)
     connect.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",

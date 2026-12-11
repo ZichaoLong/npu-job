@@ -18,6 +18,7 @@ if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     SITE.update(read_site(profile_path))
 
 from native_jobs import rows
+from guide import web_hint
 from arguments import build_parser, commands
 from policy import INTERACTIVE_SECONDS, public_rules
 import interactive_session
@@ -117,7 +118,12 @@ def main():
         for item in candidates(parser, argv[1:]):
             print(item)
         return
-    if not argv or argv == ["admin"]:
+    if argv in ([], ["help"], ["--help"], ["-h"]):
+        english = os.environ.get("NPU_JOB_LANG") == "en"
+        print(web_hint(SITE["web_port"], english))
+        parser.print_help()
+        return
+    if argv == ["admin"]:
         argv = [*argv, "--help"]
     if argv[:1] == ["shell"]:
         argv = ["submit", "--interactive", *argv[1:]]

@@ -11,10 +11,12 @@ from urllib.parse import urlsplit
 
 ASSETS=Path(__file__).resolve().parent
 sys.path.insert(0,str(ASSETS.parent))
+from guide import expand_examples
 from settings import SITE, read_site
 from status_data import read_queue, read_status
 
 FILES={"/":("index.html","text/html; charset=utf-8"),"/index.html":("index.html","text/html; charset=utf-8"),
+       "/rules.html":("rules.html","text/html; charset=utf-8"),
        "/web.js":("web.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8")}
 class Handler(BaseHTTPRequestHandler):
     server_version="NPU-job"
@@ -33,7 +35,10 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path in FILES:
             name,kind=FILES[path]
-            self.respond(200,kind,(ASSETS/name).read_bytes())
+            body = (ASSETS / name).read_bytes()
+            if name == "index.html":
+                body = expand_examples(body.decode()).encode()
+            self.respond(200,kind,body)
         elif path in ("/api/queue","/api/status"):
             try:
                 payload=read_queue() if path=="/api/queue" else read_status()
