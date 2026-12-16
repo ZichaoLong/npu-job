@@ -1,95 +1,74 @@
-/* Session placement only. The site PAM fragment selects members of devusers. */
-#define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <sched.h>
-#include <stdbool.h>
+/* Verify a developer's existing scope or allocate one for non-logind PAM
+ * callers such as runuser. Never migrate processes between user subtrees. */
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <security/pam_modules.h>
 #include <security/pam_ext.h>
+#include <systemd/sd-bus.h>
 
-#define MEMORY_POOL "/user.slice"
-#define CPU_POOL "/npu-job-dev"
-#define CGROOT "/sys/fs/cgroup"
-
-static bool in_pool(const char *path, const char *group) {
-    size_t n = strlen(group);
-    return strncmp(path, group, n) == 0 &&
-           (path[n] == '\0' || path[n] == '/');
-}
-
-static int attach_self(const char *file) {
-    int fd = open(file, O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    /* Writing zero moves the calling process, including its threads. */
-    ssize_t n = write(fd, "0", 1);
-    int err = errno;
-    close(fd);
-    if (n != 1) {
-        errno = n < 0 ? err : EIO;
-        return -1;
-    }
+static int read_line(const char *file, char *line, size_t size) {
+    FILE *f = fopen(file, "re");
+    if (!f) return -1;
+    int ok = fgets(line, size, f) && strchr(line, '\n') && fgetc(f) == EOF && !ferror(f);
+    fclose(f);
+    if (!ok) return -1;
+    line[strcspn(line, "\n")] = 0;
     return 0;
 }
 
-PAM_EXTERN int pam_sm_open_session(pam_handle_t *pamh, int flags,
-                                   int argc, const char **argv) {
-    (void)flags; (void)argc; (void)argv;
-    FILE *f = fopen("/proc/self/cgroup", "re");
-    if (f == NULL) {
-        pam_syslog(pamh, LOG_ERR, "read /proc/self/cgroup: %m");
-        return PAM_SESSION_ERR;
-    }
-    char line[4096];
-    bool memory_seen = false, cpu_seen = false;
-    bool memory_inside = false, cpu_inside = false;
-    while (fgets(line, sizeof(line), f) != NULL) {
-        char *controller = strchr(line, ':');
-        if (controller == NULL) continue;
-        char *path = strchr(++controller, ':');
-        if (path == NULL) continue;
-        *path++ = '\0';
-        path[strcspn(path, "\n")] = '\0';
-        if (strcmp(controller, "memory") == 0) {
-            memory_seen = true;
-            memory_inside = in_pool(path, MEMORY_POOL);
-        } else if (strcmp(controller, "cpuset") == 0) {
-            cpu_seen = true;
-            cpu_inside = in_pool(path, CPU_POOL);
-        }
-    }
-    fclose(f);
-    if (!memory_seen || !cpu_seen) {
-        pam_syslog(pamh, LOG_ERR, "expected v1 memory and cpuset controllers");
-        return PAM_SESSION_ERR;
-    }
-    if (!memory_inside &&
-        attach_self(CGROOT "/memory" MEMORY_POOL "/cgroup.procs") != 0) {
-        pam_syslog(pamh, LOG_ERR, "attach to development memory pool: %m");
-        return PAM_SESSION_ERR;
-    }
-    if (!cpu_inside) {
-        cpu_set_t old;
-        if (sched_getaffinity(0, sizeof(old), &old) < 0 ||
-            attach_self(CGROOT "/cpuset" CPU_POOL "/cgroup.procs") < 0) {
-            pam_syslog(pamh, LOG_ERR, "attach to development CPU pool: %m");
-            return PAM_SESSION_ERR;
-        }
-        /* The kernel intersects this earlier affinity with the new cpuset. */
-        if (sched_setaffinity(0, sizeof(old), &old) < 0 && errno != EINVAL) {
-            pam_syslog(pamh, LOG_ERR, "restore compatible thread affinity: %m");
-            return PAM_SESSION_ERR;
-        }
-    }
-    return PAM_SUCCESS;
+static int in_pool(void) {
+    char current[4096];
+    if (read_line("/proc/self/cgroup", current, sizeof(current)) ||
+        strncmp(current, "0::/", 4)) return -1;
+    return !strncmp(current, "0::/user.slice/", strlen("0::/user.slice/"));
 }
 
-PAM_EXTERN int pam_sm_close_session(pam_handle_t *pamh, int flags,
-                                    int argc, const char **argv) {
-    (void)pamh; (void)flags; (void)argc; (void)argv;
+static int scope(void) {
+    sd_bus *bus = NULL;
+    sd_bus_error error = SD_BUS_ERROR_NULL;
+    char unit[80];
+    snprintf(unit, sizeof(unit), "devsession-%u.scope", (unsigned)getpid());
+    /* Never use an address supplied by the session being opened. */
+    int result = sd_bus_new(&bus);
+    if (result >= 0) result = sd_bus_set_address(bus, "unix:path=/run/dbus/system_bus_socket");
+    if (result >= 0) result = sd_bus_set_bus_client(bus, 1);
+    if (result >= 0) result = sd_bus_start(bus);
+    if (result >= 0)
+        result = sd_bus_call_method(bus, "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+            "StartTransientUnit", &error, NULL, "ssa(sv)a(sa(sv))", unit, "fail",
+            2, "Slice", "s", "user.slice", "PIDs", "au", 1, (unsigned)getpid(), 0);
+    sd_bus_error_free(&error);
+    sd_bus_unref(bus);
+    if (result < 0) return -1;
+    for (int retry = 0; retry < 100; ++retry) {
+        if (in_pool() == 1) return 0;
+        usleep(10000);
+    }
+    return -1;
+}
+
+PAM_EXTERN int pam_sm_open_session(pam_handle_t *pamh, int flags, int argc, const char **argv) {
+    char expected[4096], cpu[4096], memory[80];
+    if (read_line("/run/npu-job-devpool/ready", expected, sizeof(expected)) ||
+        read_line("/sys/fs/cgroup/user.slice/cpuset.cpus.effective", cpu, sizeof(cpu)) ||
+        read_line("/sys/fs/cgroup/user.slice/memory.max", memory, sizeof(memory)))
+        goto reject;
+    char *limit = strchr(expected, ' ');
+    if (!limit) goto reject;
+    *limit++ = 0;
+    if (strcmp(cpu, expected) || strcmp(limit, memory)) goto reject;
+    int state = in_pool();
+    if (state < 0 || (!state && scope())) goto reject;
+    return PAM_SUCCESS;
+reject:
+    pam_syslog(pamh, LOG_ERR, "development cgroup unavailable or unverified");
+    return PAM_SESSION_ERR;
+}
+
+PAM_EXTERN int pam_sm_close_session(pam_handle_t *pamh, int flags, int argc, const char **argv) {
     return PAM_SUCCESS;
 }

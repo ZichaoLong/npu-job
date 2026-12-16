@@ -1,7 +1,7 @@
 [Unit]
 Description=Watch NPU Job development memory thresholds and OOM events
-Requires=user.slice
-After=user.slice
+Requires=npu-job-dev-cpuset.service
+After=npu-job-dev-cpuset.service
 
 [Service]
 Type=simple

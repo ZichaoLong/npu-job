@@ -1,0 +1,21 @@
+--- a/src/plugins/task/cgroup/task_cgroup_devices.c
++++ b/src/plugins/task/cgroup/task_cgroup_devices.c
+@@ -145,8 +145,8 @@
+ 	 * do not have a BPF token.
+ 	 */
+ 	if (!namespace_g_can_bpf(step) && cgroup_g_bpf_get_token() <= 0) {
+-		log_flag(CGROUP, "Skipping job and step device constrain as we are in a user namespace without a BPF token available");
+-		goto bpf_unavailable;
++		log_flag(CGROUP, "Refusing job without device constraints as we are in a user namespace without a BPF token available");
++		return SLURM_ERROR;
+ 	}
+ 
+ 	/* Allow or deny access to devices according to job GRES permissions. */
+@@ -204,7 +204,6 @@
+ 		}
+ 	}
+ 
+-bpf_unavailable:
+ 	/* attach the slurmstepd to the step devices cgroup */
+ 	pid = getpid();
+ 	rc = cgroup_g_step_addto(CG_DEVICES, &pid, 1);

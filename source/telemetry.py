@@ -25,8 +25,8 @@ def sample():
                 load_1m=os.getloadavg()[0],memory=memory,
                 pool_limit_bytes=None, pool_used_bytes=None)
     if SITE["resource_pool"] == "shared":
-        result["pool_limit_bytes"] = read_int("/sys/fs/cgroup/memory/user.slice/memory.limit_in_bytes")
-        result["pool_used_bytes"] = read_int("/sys/fs/cgroup/memory/user.slice/memory.usage_in_bytes")
+        result["pool_limit_bytes"] = read_int("/sys/fs/cgroup/user.slice/memory.max")
+        result["pool_used_bytes"] = read_int("/sys/fs/cgroup/user.slice/memory.current")
     try:
         env=dict(os.environ,LC_ALL="C",LANG="C")
         out=subprocess.run([SITE["npu_smi"],"info"],capture_output=True,timeout=10,check=True,text=True,env=env)

@@ -66,39 +66,32 @@ int task_p_pre_setuid(stepd_step_rec_t *step)
     return SLURM_SUCCESS;
 }
 
+/* Slurm's task/cgroup must run first. Never move a process out of the
+ * delegated scope: all controllers share the same tree on a unified host. */
+int task_p_pre_launch_priv(stepd_step_rec_t *step, uint32_t node_tid, uint32_t unused)
+{
+    char path[128], prefix[160], line[PATH_MAX];
 #ifdef NPU_JOB_HOST_RESOURCES
-/* Slurm's devices cgroup and the credential checks above apply in both modes. */
-int task_p_pre_launch_priv(stepd_step_rec_t *step, uint32_t node_tid, uint32_t unused)
-{
-    return SLURM_SUCCESS;
-}
+    const char *slice = "system.slice";
 #else
-static int attach_pid(const char *file, pid_t pid)
-{
-    char number[32];
-    int length = snprintf(number, sizeof(number), "%d", (int)pid);
-    int fd = open(file, O_WRONLY | O_CLOEXEC);
-    if (fd < 0)
-        return error("npu-job: open %s: %m", file);
-    ssize_t count = write(fd, number, length);
-    close(fd);
-    if (count != length)
-        return error("npu-job: attach pid %d to %s: %m", pid, file);
+    const char *slice = "user.slice";
+#endif
+    pid_t pid = step->task[node_tid]->pid;
+    snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
+    snprintf(prefix, sizeof(prefix), "0::/%s/slurmstepd.scope/job_%u/step_",
+             slice, step->step_id.job_id);
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return error("npu-job: cannot read %s: %m", path);
+    bool ok = fgets(line, sizeof(line), f) &&
+              !strncmp(line, prefix, strlen(prefix)) &&
+              strstr(line + strlen(prefix), "/user/task_") &&
+              fgetc(f) == EOF && !ferror(f);
+    fclose(f);
+    if (!ok)
+        return error("npu-job: pid %d outside the expected v2 task group", (int)pid);
     return SLURM_SUCCESS;
 }
-
-int task_p_pre_launch_priv(stepd_step_rec_t *step, uint32_t node_tid, uint32_t unused)
-{
-    pid_t pid = step->task[node_tid]->pid;
-    char path[128];
-    snprintf(path, sizeof(path), "/sys/fs/cgroup/memory/user.slice/user-%u.slice/cgroup.procs", step->uid);
-    if (access(path, F_OK) < 0 && errno == ENOENT)
-        strcpy(path, "/sys/fs/cgroup/memory/user.slice/cgroup.procs");
-    if (attach_pid(path, pid) != SLURM_SUCCESS)
-        return SLURM_ERROR;
-    return attach_pid("/sys/fs/cgroup/cpuset/npu-job-dev/cgroup.procs", pid);
-}
-#endif
 int task_p_pre_launch(stepd_step_rec_t *step) { return SLURM_SUCCESS; }
 int task_p_post_term(stepd_step_rec_t *step, stepd_step_task_info_t *task) { return SLURM_SUCCESS; }
 int task_p_post_step(stepd_step_rec_t *step) { return SLURM_SUCCESS; }

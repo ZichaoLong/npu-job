@@ -5,12 +5,13 @@ import re
 from urllib.parse import urlsplit
 
 from settings import validate_site
+from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "1.1.4"
-RPM_NAME = "slurm-npu-job-25.11.9-1.product.aarch64"
-RPM_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
+VERSION = "2.0.0"
+RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
+RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"
 BIN = "/opt/npu-job-slurm/25.11.9/bin"
 BASE = "/var/lib/npu-job-scheduler"
@@ -20,7 +21,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
                  "slurmd.service", "npu-job-scheduler.service"]
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
-CLIENT = "guide arguments cli completion notice native_jobs devices policy settings status_data examples-checkpoint interactive_session".split()
+CLIENT = "guide arguments cli completion notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
 BACKEND = "admin common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 
@@ -94,14 +95,16 @@ def objects(src, data, manual):
     file("/etc/slurm/gres.conf","".join(f"NodeName={node} Name=npu Type=id{i:02} File={data_device(i)}\n" for i in range(n)).encode())
     lua = render("job_submit.lua.in", dict(CAPACITY=n, INTERACTIVE_SECONDS=INTERACTIVE_SECONDS, CLUSTER=cluster))
     file("/etc/slurm/job_submit.lua",lua.encode())
-    copy("/etc/slurm/cgroup.conf","cgroup.conf")
+    file("/etc/slurm/cgroup.conf",render("cgroup.conf", dict(SLICE=parent(site))).encode())
     for unit in BACKEND_UNITS:
         if unit.startswith("slurm"):
             name=unit.removesuffix(".service") if hasattr(str,"removesuffix") else unit[:-8]
             copy(UNIT_DIR+"/"+unit,"packaging/"+unit)
             override = (src / "packaging" / (name + "-override.conf")).read_text()
-            if name == "slurmd" and site["resource_pool"] == "host":
-                override = override.replace(" npu-job-dev-cpuset.service", "")
+            if name == "slurmd":
+                override = override.replace("@SLICE@", parent(site))
+                if site["resource_pool"] == "shared":
+                    override += "\n[Unit]\nRequires=npu-job-dev-cpuset.service\nAfter=npu-job-dev-cpuset.service\n"
             file(UNIT_DIR+"/"+unit+".d/70-npu-job.conf", override.encode())
         else:
             copy(UNIT_DIR+"/"+unit,unit)

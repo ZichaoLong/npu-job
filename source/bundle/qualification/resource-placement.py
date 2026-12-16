@@ -3,6 +3,7 @@ import errno
 import grp
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -24,7 +25,7 @@ def inside_job():
                 accesses.append(0 if f.read(1) == bytes([0]) else -1)
         except OSError as error:
             accesses.append(error.errno)
-    result.write_text(json.dumps(dict(paths=paths, access=accesses, groups=os.getgroups())))
+    result.write_text(json.dumps(dict(paths=paths, access=accesses, groups=os.getgroups(), cpus=sorted(os.sched_getaffinity(0)))))
 
 
 def verify():
@@ -47,11 +48,13 @@ def verify():
     assert group in row["groups"], row
     assert row["access"] == [errno.EPERM] * highest + [0], row
     paths = row["paths"]
+    base = "user.slice" if mode == "shared" else "system.slice"
+    assert list(paths) == [""] and re.fullmatch(
+        "/" + re.escape(base) + r"/slurmstepd\.scope/job_\d+/step_batch/user/task_0", paths[""]), row
     if mode == "shared":
-        assert paths["cpuset"] == "/npu-job-dev" and paths["memory"].startswith("/user.slice"), row
-    else:
-        assert paths["cpuset"] != "/npu-job-dev" and not paths["memory"].startswith("/user.slice"), row
-    print("RESOURCE_PLACEMENT", mode, f"device={highest}", "cpuset="+paths["cpuset"], "memory="+paths["memory"], flush=True)
+        actual = Path("/sys/fs/cgroup/user.slice/cpuset.cpus.effective").read_text().strip()
+        assert actual and 0 not in row["cpus"], row
+    print("RESOURCE_PLACEMENT", mode, row, flush=True)
     for _ in range(100):
         if not json.loads(Path("/run/npu-job-scheduler/queue.json").read_text())["jobs"]:
             return

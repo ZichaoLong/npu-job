@@ -3,9 +3,9 @@
 | 输入 | SHA-256 |
 |---|---|
 | `slurm-25.11.9.tar.bz2` | `d238138c6c029045f3764b75f142171266992d07f47970e089fae386b1031cdb` |
-| `slurm-npu-job-25.11.9-1.product.aarch64.rpm` | `5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087` |
+| `slurm-npu-job-25.11.9-2.product.aarch64.rpm` | `6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c` |
 
-公开源码归档保留上游许可证。原生 RPM 使用同一版 Slurm，加上控制器授权补丁、回环监听补丁及作业任务插件。host 与 shared 两个插件从同一份 C 源码在同一个 Slurm 构建树编译，随 RPM 安装。 [Slurm 官方下载](https://download.schedmd.com/slurm/slurm-25.11.9.tar.bz2)
+公开源码归档保留上游许可证。原生 RPM 使用同一版 Slurm，加上控制器授权补丁、回环监听补丁、设备 BPF 不可用时拒绝无约束启动的补丁及作业任务插件。host 与 shared 两个插件从同一份 C 源码在同一个 Slurm 构建树编译，随 RPM 安装。 [Slurm 官方下载](https://download.schedmd.com/slurm/slurm-25.11.9.tar.bz2)
 
 当前二进制面向 HCE 2.0 aarch64。重建时，在有 HCE 签名软件源的构建主机上，以 root 在仓库根执行以下命令。依赖安装在独立构建根中，rpmbuild 以专用普通账号运行。可以用 `NPU_JOB_BUILD_ROOT` 指向独立的绝对目录。
 

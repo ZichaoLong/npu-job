@@ -14,10 +14,10 @@ import time
 
 from adapters.cann import parse_devices
 from settings import SITE
+from unified import membership, scope, task_job, tasks
 from common import BASE, POLICY_VERSION, publish
 
 NODE = BASE / "private/node"
-CG = Path("/sys/fs/cgroup/devices/slurm")
 HEARTBEAT=Path("/run/npu-job-watchdog.heartbeat")
 
 def boot():
@@ -109,14 +109,6 @@ def local_start(native, gen, uid, started, sluid):
         write(path,item)
 
 
-def membership(pid):
-    for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines():
-        _,controllers,name=line.split(":",2)
-        if "devices" in controllers.split(","):
-            return name
-    raise RuntimeError("no devices controller")
-
-
 def process_uids(pid):
     # procfs directory ownership can differ from task credentials for a non-dumpable process.
     with open(f"/proc/{pid}/status") as status:
@@ -127,25 +119,17 @@ def process_uids(pid):
 
 
 def task_pids(item):
-    job=CG/f'uid_{item["uid"]}'/f'job_{item["job"]}'
-    live=set()
-    for tasks in job.glob("step_*/**/cgroup.procs"):
-        try:
-            live.update(map(int,tasks.read_text().split()))
-        except FileNotFoundError:
-            continue
-    return live
+    return tasks(SITE, item["job"])
 
 
 def terminate(item):
-    prefix=f'/slurm/uid_{item["uid"]}/job_{item["job"]}/'
     for pid in task_pids(item):
         try:
             fd=os.pidfd_open(pid)
         except ProcessLookupError:
             continue
         try:
-            if membership(pid).startswith(prefix) and process_uids(pid)!=(0,0):
+            if task_job(membership(pid), SITE) == item["job"] and process_uids(pid)!=(0,0):
                 signal.pidfd_send_signal(fd,signal.SIGKILL)
         except (FileNotFoundError,ProcessLookupError):
             pass
@@ -169,7 +153,7 @@ def driver_clear(item, parser):
             uid=process_uids(pid)[1]
             group=membership(pid)
             # Direct-owner contexts can legitimately share the allocated hardware.
-            if (uid in owners and not group.startswith("/slurm/") and not int(ident[6])&4
+            if (uid in owners and not group.startswith(scope(SITE) + "/") and not int(ident[6])&4
                     and stat.read_text().rsplit(")",1)[1].split()[19]==ident[19]):
                 continue
         except (FileNotFoundError, ProcessLookupError):

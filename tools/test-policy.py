@@ -8,6 +8,6 @@ tests = Path(__file__).resolve().parents[1] / "source/tests"
 sys.path.insert(0, str(tests))
 modules = ("policy_cases", "personal_guarantee", "interactive_policy", "review_cases",
            "interactive_experience", "window_receipts", "native_records", "submit_cli", "cli_completion",
-           "reference_queue", "capacity")
+           "reference_queue", "capacity", "test_unified")
 suite = unittest.defaultTestLoader.loadTestsFromNames(modules)
 sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

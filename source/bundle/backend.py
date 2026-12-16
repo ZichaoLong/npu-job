@@ -12,6 +12,7 @@ import stat
 import subprocess
 import time
 
+from unified import ROOT, membership, parent, require_scope
 from layout import BACKEND_UNITS, BASE, BIN, CPU_FIELDS, RPM_NAME, STATE, WEB_UNITS, device_paths
 
 def run(*args, stdin=None, timeout=100):
@@ -65,19 +66,24 @@ def verify_empty_group():
             raise ValueError("npu-job-device must have no NSS members or primary-group users")
 
 def check_resource_pool(site):
-    cgroups = Path("/sys/fs/cgroup")
-    for path in ("devices/devices.list", "freezer/cgroup.procs"):
-        if not (cgroups / path).exists():
-            raise ValueError("missing required cgroup v1 controller: " + path)
+    membership("self")
+    if any(" - cgroup " in line for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+        raise ValueError("legacy and hybrid cgroup mounts are unsupported")
+    available = (ROOT / "cgroup.controllers").read_text().split()
     if site["resource_pool"] == "host":
         return
     for action in ("is-active", "is-enabled"):
-        if not ok("systemctl", action, "--quiet", "npu-job-dev-cpuset"):
-            raise ValueError("configure and enable npu-job-dev-cpuset for the shared development pool")
-    pool = cgroups / "cpuset/npu-job-dev"
-    limit = cgroups / "memory/user.slice/memory.limit_in_bytes"
-    if not (pool / "cgroup.procs").exists() or not (pool / "cpuset.cpus").read_text().strip():
-        raise ValueError("configure the shared development CPU set first")
+        if not ok("systemctl", action, "--quiet", "npu-job-dev-cpuset.service"):
+            raise ValueError("configure and enable the unified shared resource pool before Slurm")
+    pool = ROOT / parent(site)
+    if not {"cpuset", "memory"}.issubset(available):
+        raise ValueError("missing unified cpuset or memory controller")
+    if "cpuset" not in (pool / "cgroup.subtree_control").read_text().split():
+        raise ValueError("the shared pool must propagate the cpuset controller")
+    cpus = (pool / "cpuset.cpus.effective").read_text().strip()
+    if not cpus or cpus == (ROOT / "cpuset.cpus.effective").read_text().strip():
+        raise ValueError("shared pool requires an effective CPU reservation")
+    limit = pool / "memory.max"
     physical = int(re.search(r'^MemTotal:\s+(\d+)', Path("/proc/meminfo").read_text(), re.M)[1]) * 1024
     if not limit.is_file() or int(limit.read_text()) >= physical:
         raise ValueError("configure the shared development memory limit first")
@@ -200,13 +206,17 @@ def configure_qos():
         raise ValueError("unexpected interactive partition limit: "+current)
 
 
-def verify(site, check_rpm=True):
-    check_resource_pool(site)
+def verify(site, check_rpm=True, legacy=False):
+    if not legacy:
+        check_resource_pool(site)
+        require_scope(site)
     verify_empty_group()
+    if not legacy and run("systemctl", "show", "slurmd", "-p", "Slice", "--value") != parent(site):
+        raise ValueError("slurmd and slurmstepd must share the configured slice")
     for unit in BACKEND_UNITS+WEB_UNITS:
         if not ok("systemctl","is-active","--quiet",unit) or not ok("systemctl","is-enabled","--quiet",unit):
             raise ValueError("inactive or disabled service: "+unit)
-    if check_rpm: run("rpm","-V",RPM_NAME)
+    if check_rpm and not legacy: run("rpm","-V",RPM_NAME)
     if "UP" not in run(BIN+"/scontrol","ping"): raise ValueError("controller did not respond")
     state=run(BIN+"/sinfo","--noheader","-o","%N|%T")
     if site["node"]+"|" not in state or any(s in state.lower() for s in ("down","drain","unknown","invalid")):
@@ -243,9 +253,29 @@ def check_state_mounts(paths):
         if any(target==p or target.startswith(p+"/") for p in paths):
             raise ValueError("state has a separate mount; preserve/migrate it before removal: "+target)
 
+def stop_idle_scope():
+    # The transient Slurm v2 step scope outlives slurmd, even on a drained node.
+    unit = "slurmstepd.scope"
+    if not ok("systemctl", "is-active", "--quiet", unit):
+        return
+    path = run("systemctl", "show", unit, "-p", "ControlGroup", "--value")
+    if path not in ("/user.slice/" + unit, "/system.slice/" + unit):
+        raise ValueError("unrecognized step scope: " + path)
+    root = ROOT / path[1:]
+    if list(root.glob("job_*")):
+        raise ValueError("step cgroups remain in " + path)
+    pids = [pid for f in root.rglob("cgroup.procs") for pid in f.read_text().split()]
+    expected = Path(BIN).parent / "sbin/slurmstepd"
+    if len(pids) != 1 or (Path("/proc") / pids[0] / "exe").resolve() != expected or (
+            Path("/proc") / pids[0] / "cmdline").read_bytes().split(bytes(1))[1:] != [b"infinity", b""]:
+        raise ValueError("expected only the idle step keeper in " + path)
+    run("systemctl", "stop", unit)
+
+
 def stop_and_archive(archive, paths):
     for unit in list(reversed(WEB_UNITS))+["npu-job-hardware.service"]+list(reversed(BACKEND_UNITS)):
         if ok("systemctl","is-active","--quiet",unit): run("systemctl","stop",unit)
+    stop_idle_scope()
     archive.mkdir(mode=0o700,parents=True,exist_ok=True)
     names=[p.lstrip("/") for p in paths if Path(p).exists()]
     if names:

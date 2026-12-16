@@ -1,15 +1,14 @@
 [Unit]
-Description=Prepare CPU allocation for NPU Job development accounts
+Description=Apply and verify the shared v2 resource pool
 DefaultDependencies=no
-After=systemd-remount-fs.service
-Before=user.slice systemd-user-sessions.service shutdown.target
+After=systemd-remount-fs.service local-fs.target user.slice
+Requires=user.slice
+Before=systemd-user-sessions.service slurmd.service shutdown.target
 Conflicts=shutdown.target
-
 [Service]
-Type=notify
-Restart=on-failure
-RestartSec=2s
-ExecStart=/usr/bin/python3 -I /usr/local/libexec/npu-job-host/npu-job-devpool hold
-
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/local/libexec/npu-job-host/npu-job-devpool setup
 [Install]
-WantedBy=sysinit.target
+WantedBy=multi-user.target

@@ -1,17 +1,16 @@
 """Show the allocated host devices and the application runtime IDs."""
 import os
 from pathlib import Path
-import re
+from unified import membership, task_job
 from settings import SITE
 from adapters.cann import data_device, show_runtime_ids
 
 
 def devices():
-    cgroup=Path("/proc/self/cgroup").read_text()
-    m=re.search(r"^\d+:devices:/slurm/uid_\d+/job_(\d+)(?:/|$)",cgroup,re.M)
-    if not m:
+    job = task_job(membership("self"), SITE)
+    if job is None:
         raise ValueError("此命令在 Slurm 作业内运行 / run inside a Slurm job")
-    native=m[1]
+    native = str(job)
     fields=Path("/var/lib/npu-job-scheduler/grants",native).read_text().split()
     if int(fields[0])!=os.getuid():
         raise ValueError("allocation identity mismatch")

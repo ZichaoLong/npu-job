@@ -19,11 +19,11 @@ python3 -B source/tests/audit_week.py /tmp/npu-job-week
 python3 -B source/bundle/build.py dist
 ```
 
-解包后，在适配的测试系统中以 root 分别运行以下命令。用例使用独立的进程、网络、挂载、cgroup 和数据库，运行真正的 Slurm 服务。设备文件是合成的，服务启动由测试程序代理。物理计算与通信、驱动释放和宿主 PAM/systemd 启动须在目标硬件另行验收。
+在两台独立的、可销毁的 HCE 虚拟机中分别以 root 执行。要求主机名 `npu-lab01`、内核参数 `npu_lab=1`、无设备直通、合成用户 labuser、真实 systemd 与可启动的 MUNGE 和 MariaDB。校验后解包到 /release。shared 测试需先装开发池并预留 CPU 0。用例创建测试用户、合成设备、真实 Slurm 服务和专用数据库。每次使用全新镜像。物理计算与通信、驱动释放和宿主 PAM/systemd 启动须在目标硬件另行验收。
 
 ```bash
-NPU_TEST_RESOURCES=host NPU_TEST_DEVICES=32 bash qualification/live-role.sh launch "$PWD"
-NPU_TEST_RESOURCES=shared bash qualification/live-role.sh launch "$PWD"
+NPU_TEST_RESOURCES=host NPU_TEST_DEVICES=32 bash /release/qualification/live-role.sh
+NPU_TEST_RESOURCES=shared bash /release/qualification/live-role.sh
 ```
 
 更新发布时核对可信标签、原生输入哈希、ABI 及安装器支持的源版本。保存用户准入、账本和退役清单。运行服务只加载管理员安装的发行文件。 [原生构建](artifacts/README.md) · [设备验收](manuals/verification.md)

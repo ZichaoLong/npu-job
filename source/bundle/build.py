@@ -22,7 +22,7 @@ manuals = args.manuals or root.parent / "manuals"
 # These inputs can be absent from an incomplete export even when all runnable
 # Python files are present. A release must support native rebuilds and handover.
 for directory, names in (
-    (root, ("slurm-npu-job.spec", "controller.patch", "loopback.patch", "task_npu_job.c", "site_grant.h")),
+    (root, ("slurm-npu-job.spec", "controller.patch", "loopback.patch", "devices.patch", "task_npu_job.c", "site_grant.h")),
     (manuals, ("user.md", "admin.md", "design.md", "host.md", "multinode.md", "verification.md")),
 ):
     for filename in names:

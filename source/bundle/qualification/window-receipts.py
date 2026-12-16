@@ -268,9 +268,16 @@ while time.monotonic()<deadline: time.sleep(.1)
         finally:
             os.close(master)
         clean()
+        proc.terminate()
+        proc.wait(timeout=10)
+        run("systemctl","start","npu-job-scheduler.service")
+        until(lambda:time.time()-json.loads(queue.read_text())["at"]<2,"steady scheduler")
         personal_rounds()
         clean()
     finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
         for flag in ("pause-before-notice","signal-fail","crash-after-receipt","late-prolog"):
             (lab/flag).unlink(missing_ok=True)
         run("systemctl","restart","npu-job-scheduler.service")

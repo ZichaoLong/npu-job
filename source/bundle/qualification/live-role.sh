@@ -1,8 +1,18 @@
 #!/bin/bash
-# Exercise the release in a throwaway HCE root. All listeners, PIDs and device nodes are private.
+# Destructive: disposable HCE VM with systemd, synthetic accounts, no hardware passthrough.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
-release=${2:?supply an unpacked, verified release directory}
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/bin
+[[ $EUID = 0 && $(hostname -s) = npu-lab01 && $(realpath "$0") = /release/qualification/live-role.sh ]]
+grep -qw npu_lab=1 /proc/cmdline
+test -e /sys/fs/cgroup/cgroup.controllers
+systemd-detect-virt --vm
+id labuser
+if rpm -q slurm-npu-job || command -v npu-smi || compgen -G '/dev/davinci*' || test -e /etc/slurm/slurm.conf; then
+    echo "Expected a pristine test VM" >&2
+    exit 2
+fi
+cd /release
+release=/release
 mode=${NPU_TEST_RESOURCES:-shared}
 export NPU_TEST_DEVICES=${NPU_TEST_DEVICES:-4}
 max_devices=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from settings import MAX_DEVICES; print(MAX_DEVICES)' "$release/source")
@@ -11,90 +21,113 @@ max_devices=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from s
     exit 2
 }
 [[ $mode == shared || $mode == host ]] || { echo "NPU_TEST_RESOURCES must be shared or host" >&2; exit 2; }
-parents=(/sys/fs/cgroup/devices /sys/fs/cgroup/freezer /sys/fs/cgroup/cpuset /sys/fs/cgroup/memory)
-# Stay inside the host's developer pool when it exists. Each test still gets
-# its own cgroup namespace with no named pool inside it initially.
-[[ ! -d /sys/fs/cgroup/cpuset/npu-job-dev ]] || parents[2]=/sys/fs/cgroup/cpuset/npu-job-dev
-[[ ! -d /sys/fs/cgroup/memory/user.slice ]] || parents[3]=/sys/fs/cgroup/memory/user.slice
-if [[ $1 == launch ]]; then
-    export NPU_PREVIOUS_RELEASE=${3:-}
-    rootdir=$(mktemp -d /var/tmp/npu-job-install-lab-XXXXXX)
-    group=${rootdir##*/}
-    cleanup() {
-        for parent in "${parents[@]}"; do
-            if [[ -d "$parent/$group" ]]; then find "$parent/$group" -depth -type d -exec rmdir -- {} \; ; fi
-        done
-        rm -rf -- "$rootdir"
-    }
-    trap cleanup EXIT
-    unshare --mount --pid --fork --net --uts --ipc --propagation private /bin/bash "$0" isolate "$release" "$rootdir" "$group"
-    exit
-fi
-rootdir=$3
-group=$4
-if [[ $1 == isolate ]]; then
-    for parent in "${parents[@]}"; do
-        mkdir "$parent/$group"
-        if [[ $parent == */cpuset || $parent == */cpuset/* ]]; then
-            cat "$parent/cpuset.effective_mems" > "$parent/$group/cpuset.mems"
-            cat "$parent/cpuset.effective_cpus" > "$parent/$group/cpuset.cpus"
-        fi
-        echo 0 > "$parent/$group/cgroup.procs"
-    done
-    exec unshare --cgroup /bin/bash "$0" scoped "$release" "$rootdir" "$group"
-fi
-chmod 755 "$rootdir"
-mkdir -p "$rootdir"/{usr,etc,dev,sys,proc,opt,root,tmp,run,var/tmp,var/lib,var/log,var/spool,work,release}
-for part in bin lib lib64 sbin; do ln -s usr/$part "$rootdir/$part"; done
-mount --bind /usr "$rootdir/usr"
-mount -o remount,bind,ro "$rootdir/usr"
-mount -t tmpfs -o mode=0755 tmpfs "$rootdir/usr/local"
-mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$rootdir/sys"
-mount -t tmpfs tmpfs "$rootdir/sys/fs/cgroup"
-for c in devices memory cpuset freezer; do
-    mkdir "$rootdir/sys/fs/cgroup/$c"
-    mount -t cgroup -o "$c" cgroup "$rootdir/sys/fs/cgroup/$c"
-done
-mount -t proc -o nosuid,nodev,noexec proc "$rootdir/proc"
-mount -t tmpfs -o mode=0755 tmpfs "$rootdir/dev"
-for name in 'null 3' 'zero 5' 'random 8' 'urandom 9'; do read -r dev minor <<< "$name"; mknod -m 666 "$rootdir/dev/$dev" c 1 "$minor"; done
-# The highest device uses /dev/full for an actual read through the grant.
+
+export NPU_TEST_RESOURCES=$mode
+systemctl enable --now munge mariadb
+mkdir -p /run/role-test /root/lab
 for ((i=0; i<NPU_TEST_DEVICES-1; i++)); do
-    mknod -m 600 "$rootdir/dev/davinci$i" c 245 "$i"
+    mknod -m 600 "/dev/davinci$i" c 245 "$i"
 done
-mknod -m 600 "$rootdir/dev/davinci$((NPU_TEST_DEVICES-1))" c 1 7
-for dev in davinci_manager devmm_svm hisi_hdc; do mknod -m 600 "$rootdir/dev/$dev" c 1 3; done
-mkdir -p "$rootdir"/dev/{pts,shm}
-mount -t devpts -o newinstance,ptmxmode=0666 devpts "$rootdir/dev/pts"
-ln -s pts/ptmx "$rootdir/dev/ptmx"
-ln -s /proc/self/fd "$rootdir/dev/fd"
-ip link set lo up
-ip link add lab0 type dummy
-ip address add 192.0.2.1/32 dev lab0
-ip link set lab0 up
-hostname npu-lab01
-ln -s ../run "$rootdir/var/run"
-mkdir -p "$rootdir"/{etc/munge,etc/default,etc/sysconfig,etc/pam.d,usr/local/bin,root/lab,var/lib/rpm}
-cp /etc/{ld.so.cache,localtime,services,protocols,login.defs} "$rootdir/etc/"
-cp -L /etc/os-release "$rootdir/etc/os-release"
-cp -a /etc/crypto-policies "$rootdir/etc/"
-# Clone the read-only host package catalog for real RPM dependency tests and transactions in the lab.
-cp -a /var/lib/rpm/{Packages.db,Index.db} "$rootdir/var/lib/rpm/"
-grep -E '^(root|nobody|mysql|munge|HwHiAiUser):' /etc/passwd > "$rootdir/etc/passwd"
-grep -E '^(root|nobody|mysql|munge|HwHiAiUser):' /etc/group > "$rootdir/etc/group"
-# Synthetic development identity local to this disposable node.
-echo 'labuser:x:15001:15001:Lab user:/tmp:/bin/bash' >> "$rootdir/etc/passwd"
-echo 'labuser:x:15001:' >> "$rootdir/etc/group"
-awk -F: '{print $1":!:20000:0:99999:7:::"}' "$rootdir/etc/passwd" > "$rootdir/etc/shadow"
-awk -F: '{print $1":!::"}' "$rootdir/etc/group" > "$rootdir/etc/gshadow"
-chmod 600 "$rootdir/etc/"{shadow,gshadow}
-printf 'passwd: files\ngroup: files\nshadow: files\ngshadow: files\nhosts: files\n' > "$rootdir/etc/nsswitch.conf"
-printf '127.0.0.1 localhost npu-lab01\n' > "$rootdir/etc/hosts"
-chmod 1777 "$rootdir"/{tmp,var/tmp,dev/shm}
-cp -a "$release/." "$rootdir/release/"
-if [[ -n ${NPU_PREVIOUS_RELEASE:-} ]]; then
-    mkdir "$rootdir/previous"
-    cp -a "$NPU_PREVIOUS_RELEASE/." "$rootdir/previous/"
-fi
-cp "$here"/{role-init.sh,lab-systemctl.py} "$rootdir/root/lab/"
-chroot "$rootdir" /bin/bash /root/lab/role-init.sh
+mknod -m 600 "/dev/davinci$((NPU_TEST_DEVICES-1))" c 1 7
+for dev in davinci_manager devmm_svm hisi_hdc; do mknod -m 600 "/dev/$dev" c 1 3; done
+printf '#!/bin/sh\ncat /run/test-driver-table\n' > /usr/local/bin/npu-smi
+chmod 755 /usr/local/bin/npu-smi
+for ((i=0; i<NPU_TEST_DEVICES; i++)); do printf '| %s ModelX | health | ok |\n| 0  %s | 0000:01:00.0 | 0 0 / 0 0 / 64000 |\n' "$i" "$i"; done > /run/test-driver-table
+printf '| NPU Chip | Process id | Process name | Usage |\n' >> /run/test-driver-table
+for ((i=0; i<NPU_TEST_DEVICES; i++)); do printf '| No running processes found in NPU %s |\n' "$i"; done >> /run/test-driver-table
+mariadb -e 'CREATE DATABASE unrelated_app; CREATE TABLE unrelated_app.keep_this (id INTEGER); INSERT INTO unrelated_app.keep_this VALUES(17)'
+mkdir -p /tmp/native-inventory
+(cd /tmp/native-inventory && rpm2cpio /release/artifacts/*.rpm | cpio -idm --quiet)
+LD_LIBRARY_PATH=/tmp/native-inventory/opt/npu-job-slurm/25.11.9/lib/slurm:/tmp/native-inventory/opt/npu-job-slurm/25.11.9/lib python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+p=json.loads(Path("/release/profiles/standalone.json").read_text())
+line = subprocess.check_output(["/tmp/native-inventory/opt/npu-job-slurm/25.11.9/sbin/slurmd", "-C"], text=True).splitlines()[0]
+detected = dict(re.findall(r"(\w+)=(\d+)", line))
+p["topology"] = {key: int(detected[key]) for key in p["topology"]}
+p["topology"]["RealMemory"] = max(1, p["topology"]["RealMemory"] - 128)
+p["site"].update(cluster="npu_lab",node="npu-lab01",devices=int(os.environ["NPU_TEST_DEVICES"]),owners=["labuser"],direct_owners=[])
+p["site"]["resource_pool"] = os.environ.get("NPU_TEST_RESOURCES", "shared")
+Path("/root/profile.json").write_text(json.dumps(p))
+PY
+getfacl -p /dev/davinci[0-9]* /dev/{davinci_manager,devmm_svm,hisi_hdc} > /root/original.acl
+cd /release
+./npu-job-site preflight --profile /root/profile.json
+./npu-job-site install --profile /root/profile.json
+./npu-job-site install --profile /root/profile.json
+./npu-job-site verify
+./npu-job-site configure-web --port 8793 --ssh-alias npu-lab01
+curl --noproxy '*' -fsS http://127.0.0.1:8793/api/status >/dev/null
+mkdir -p /tmp/frontend-fixture/api
+curl -fsS http://127.0.0.1:8793/api/status > /tmp/frontend-fixture/api/status
+curl -fsS http://127.0.0.1:8793/api/queue > /tmp/frontend-fixture/api/queue
+npu-job admin open labuser
+python3 -B /release/qualification/resource-placement.py
+python3 -B /release/qualification/interactive-limit.py
+python3 -B /release/qualification/native-array.py
+python3 -B /release/qualification/window-receipts.py
+j=$(cd /tmp && setpriv --reuid=labuser --regid=labuser --init-groups sbatch --parsable --gres=npu:1 --hold --wrap=true)
+scontrol -o show job "$j" | grep -q 'QOS=standard '
+if ./npu-job-site remove >/tmp/busy.log 2>&1; then exit 1; fi
+grep -q 'jobs remain' /tmp/busy.log
+test ! -e /var/lib/npu-job-scheduler/admission/maintenance
+scancel "$j"
+for i in {1..40}; do npu-job queue --json | python3 -c 'import json,sys;sys.exit(bool(json.load(sys.stdin)["jobs"]))' && break; sleep .25; done
+out=$(./npu-job-site remove); echo "$out"
+arc=$(echo "$out" | python3 -c 'import sys,json;print(json.load(sys.stdin)["archive"])')
+test -s "$arc/cold/jobs.sqlite" && test -s "$arc/state.tar" && test -s "$arc/accounting.sql"
+test ! -e "$arc/cold/admission/maintenance"
+if rpm -q slurm-npu-job; then exit 1; fi
+test ! -e /etc/slurm/slurm.conf && test ! -e /usr/local/bin/npu-job && test ! -e /var/lib/npu-job-scheduler && test ! -e /opt/npu-job-slurm/25.11.9
+getfacl -p /dev/davinci[0-9]* /dev/{davinci_manager,devmm_svm,hisi_hdc} | diff /root/original.acl -
+if systemctl is-active --quiet slurmstepd.scope; then exit 1; fi
+if id slurm; then exit 1; fi
+if getent group npu-job-device; then exit 1; fi
+mariadb -NB --raw -e "SELECT User, Host, Db FROM mysql.db; SHOW DATABASES; SELECT User,Host FROM mysql.user WHERE User='slurm'"
+test "$(mariadb -NBe 'SELECT id FROM unrelated_app.keep_this')" = 17
+test "$(mariadb -NBe "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='npu_lab_slurm_acct'")" = 0
+test "$(mariadb -NBe "SELECT COUNT(*) FROM mysql.user WHERE user='slurm' AND host='localhost'")" = 0
+munge -n | unmunge >/dev/null
+./npu-job-site remove
+echo ROLE_INSTALL_REMOVE_RESULT=0
+
+# Verify rollback when the RPM installed but the declared CPU layout fails before native startup.
+python3 - <<'PY2'
+from pathlib import Path
+import json
+p=json.loads(Path("/root/profile.json").read_text())
+p["topology"]["RealMemory"] *= 2
+Path("/root/wrong-topology.json").write_text(json.dumps(p))
+PY2
+if ./npu-job-site install --profile /root/wrong-topology.json >/tmp/wrong.log 2>&1; then exit 1; fi
+grep -q 'slurmd -C differs' /tmp/wrong.log
+./npu-job-site rollback
+if rpm -q slurm-npu-job; then exit 1; fi
+if getent group npu-job-device; then exit 1; fi
+test "$(mariadb -NBe 'SELECT id FROM unrelated_app.keep_this')" = 17
+echo ROLE_PARTIAL_ROLLBACK_RESULT=0
+
+# Install and withdraw the login-only service using an isolated HTTP fixture of the actual snapshots.
+python3 -m http.server 18788 --bind 127.0.0.1 --directory /tmp/frontend-fixture >/tmp/frontend-fixture.log 2>&1 &
+front_pid=$!
+for i in {1..20}; do curl -fsS http://127.0.0.1:18788/api/status >/dev/null 2>&1 && break; sleep .1; done
+python3 - <<'PY2'
+import json
+import os
+from pathlib import Path
+p=json.loads(Path("/release/profiles/login.json").read_text())
+p["site"].update(cluster="npu_lab",devices=int(os.environ["NPU_TEST_DEVICES"]),ssh_alias="npu-login")
+Path("/root/frontend.json").write_text(json.dumps(p))
+PY2
+./npu-job-site install --profile /root/frontend.json
+./npu-job-site install --profile /root/frontend.json
+./npu-job-site verify
+npu-job status --json | python3 -c 'import json,os,sys; assert json.load(sys.stdin)["queue"]["device_count"]==int(os.environ["NPU_TEST_DEVICES"])'
+./npu-job-site remove
+test ! -e /usr/local/bin/npu-job && test ! -e /etc/systemd/system/npu-job-web.service
+test "$(mariadb -NBe 'SELECT id FROM unrelated_app.keep_this')" = 17
+kill "$front_pid"
+echo LOGIN_ROLE_LIFECYCLE_RESULT=0

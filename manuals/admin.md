@@ -58,7 +58,7 @@ pause 暂停新分配与新回收。drain 逐 ID 阻止新分配，已有实例�
 - 站点程序和示例在 `/usr/local/lib/npu-job-scheduler/`，Slurm 原生配置在 `/etc/slurm/`，固定版本前缀是 `/opt/npu-job-slurm/25.11.9/`。
 - `/var/lib/npu-job-scheduler/private/jobs.sqlite` 的 state 是恢复点，event 按序记录申请、具体分配、通知、归还、重排及临时借卡转为正式分配。节点在 private/node 下保存按数值 JobID 和 generation 命名的计划、活动租约、截止和释放回执。同一回收事件重试沿用第一次截止。训练程序应能幂等处理保存通知。同一 JobID 可有多次持卡区间，用 `sacct -DX -j JOBID -o JobIDRaw,JobID,SLUID,User,State,Start,End,AllocTRES` 核对每轮的原生编号、属主、卡数和起止时间。站点按节点确认释放的时间结束本轮计费。
 - 管理操作和结果记录在 private/admin.jsonl。实际入闸由 admission/user-UID 和 SlurmDBD 关联共同约束。udev 的附加 ACL 只授予无永久成员的 npu-job-device 组，Slurm 在已核准的任务凭据中追加它。正常会话沿用原 ACL。设备 cgroup 由 Slurm 管，shared 模式把任务的主存与 cpuset 并入站点原有开发大池。host 模式保留宿主对作业进程的 CPU、主存放置。
-- cgroup v1 的 slurmd 单元向 systemd 请求 `devices freezer`。用 `systemctl show slurmd -p DelegateControllers` 核对，再检查登录和作业进程的 CPU 集合。Prolog 记录每次原生分配的 SLUID，Epilog 用它匹配同一轮的退出。
+- Slurm 使用委托的 `slurmstepd.scope`，由内核的 cgroup BPF 限制作业设备。用 `systemctl show slurmd -p Slice -p Delegate` 和 `systemctl show slurmstepd.scope -p ControlGroup` 核对，另查实际作业的 `/proc/PID/cgroup`、可用 CPU 与设备打开结果。Prolog 记录每次原生分配的 SLUID，Epilog 用它匹配同一轮的退出。
 - 计账或节点状态不明确时，新分配暂停。节点看门狗独立执行已签发的硬时限与保存截止。释放时须确认旧作业 cgroup 及驱动上下文已归还。若 Epilog 超时或节点重启留下旧租约，先比对对应 JobID、轮次、旧启动时间及驱动 PID 归属，再查 slurmd 日志。旧任务已确认结束时可用 root 执行 `/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/node.py verify NATIVE_JOBID UID GENERATION` 重做只读释放核验并登记回执。核验成功且原生 DRAIN 原因消除后再恢复相应节点。超长中断导致原生记录已清除时，优先保留原账本并联查 sacct。
 - 调整排序系数或保障表在 policy.py 中进行。用同一组固定请求和 tests/policy_cases.py、tests/week.py、tests/audit_week.py 回归，在隔离集群复核后再替换线上版本。已发放的保障余额存于账本。
 
@@ -83,6 +83,25 @@ systemctl start slurmdbd npu-job-watchdog slurmctld slurmd npu-job-scheduler
 npu-job admin audit
 npu-job admin resume
 ```
+
+## 从 1.1.4 迁移到统一层级
+
+2.0.0 更换原生 RPM、任务插件和进程归属检查。先保存发行目录、安装收据、队列及计账冷备、原有设备 ACL、PAM、服务覆盖和启动配置。准备独立管理入口，保留能启动旧内核参数和旧主机配置的恢复方案。迁移工具只管理产品文件、原生 RPM 和提交开关。主机启动项、开发池、登录配置和重启由站点管理员安排。
+
+在已核验的新版发行目录执行。排空全队列及节点租约，确认可中断其他主机负载。维护期间保持 MUNGE 和 MariaDB 可用。
+
+```bash
+./npu-job-site migrate-v2 lock
+systemctl stop npu-job-hardware.timer npu-job-hardware.service npu-job-web npu-job-scheduler
+systemctl stop slurmd
+systemctl stop slurmctld npu-job-watchdog
+systemctl stop slurmdbd
+./npu-job-site migrate-v2 apply
+```
+
+`apply` 会校验已登记文件和 RPM，保留数据库、账户、作业记录和原文件回退收据。切换到[统一层级和主机配置](host.md)后重启。先用独立管理会话核对资源池、作业服务、设备 ACL、历史作业及账户，再执行 `./npu-job-site verify` 和 `./npu-job-site migrate-v2 unlock`。完成[设备验收](verification.md)以后再恢复普通使用。
+
+如需回退，保留维护标记或重新执行 lock，按相同顺序停止服务。以新版本工具执行 `./npu-job-site migrate-v2 restore --previous /path/to/1.1.4`，还原主机配置和旧启动参数，重启后用旧版 verify 校验，再用新版 `./npu-job-site migrate-v2 unlock --previous /path/to/1.1.4` 解除维护。若切换途中断，先核对收据和当前 RPM，使用同一发行目录继续 apply 或 restore。检测到未登记改动时应查明差异。
 
 ## 安装、验收及退出
 

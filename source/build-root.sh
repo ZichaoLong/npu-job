@@ -13,7 +13,7 @@ if ! chroot "$rootdir" id buildworker >/dev/null 2>&1; then chroot "$rootdir" us
 top="$rootdir/build/rpmbuild"
 mkdir -p "$top"/{SOURCES,SPECS,BUILD,BUILDROOT,RPMS,SRPMS}
 cp "$tarball" "$top/SOURCES/slurm-25.11.9.tar.bz2"
-cp "$src"/{task_npu_job.c,site_grant.h,controller.patch,loopback.patch} "$top/SOURCES/"
+cp "$src"/{task_npu_job.c,site_grant.h,controller.patch,loopback.patch,devices.patch} "$top/SOURCES/"
 cp "$src/slurm-npu-job.spec" "$top/SPECS/"
 uid=$(chroot "$rootdir" id -u buildworker)
 gid=$(chroot "$rootdir" id -g buildworker)

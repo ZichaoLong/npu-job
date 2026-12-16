@@ -1,0 +1,2 @@
+# Unified diff context uses a literal space before upstream indentation.
+source/*.patch whitespace=-space-before-tab,-blank-at-eol

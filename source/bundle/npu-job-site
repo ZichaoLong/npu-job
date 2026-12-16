@@ -26,7 +26,10 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.0.0": "1.0.0", "1.0.1": "1.0.0", "1.0.2": "1.0.0", "1.1.0": "1.0.0", "1.1.1": "1.0.0", "1.1.2": "1.0.0", "1.1.3": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0"}
+OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
+OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
+MIGRATION_GATE = "cgroup-v2-" + VERSION
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -222,11 +225,71 @@ class Install:
             if report["queue_stale"] or report["queue"].get("cluster")!=site["cluster"] or report["queue"].get("device_count")!=site["devices"]:
                 raise ValueError("stale or unexpected dashboard snapshot")
 
-    def update_policy(self, m, revert):
+    def migrate(self, m, step, rpm, old):
+        """Keep data and service enablement intact during an offline switch."""
+        if not m or m["profile"]["role"] != "standalone":
+            raise ValueError("use migrate-v2 only with an installed standalone role")
+        if m["version"] not in (*SOURCE_POLICIES, VERSION):
+            raise ValueError("unsupported installed version")
+        if self.live:
+            gate = self.path(backend.BASE + "/admission/maintenance")
+            token = "package removal " + MIGRATION_GATE + "\n"
+            if step == "lock":
+                if m["phase"] != "installed":
+                    raise ValueError("complete the interrupted switch")
+                self.file_check(m)
+                if gate.exists() and gate.read_text() == token:
+                    return dict(locked=True)
+                backend.fence(MIGRATION_GATE)
+                return dict(locked=True)
+            if not gate.exists() or gate.read_text() != token:
+                raise ValueError("drain and lock with migrate-v2 lock first")
+            if step == "unlock":
+                if m["phase"] != "installed":
+                    raise ValueError("incomplete migration")
+                if m["version"] == VERSION:
+                    self.verify(m)
+                else:
+                    if not old or not (old / "npu-job-site").is_file():
+                        raise ValueError("pass --previous with your trusted prior release directory")
+                    self.file_check(m)
+                    backend.run("rpm","-V", OLD_RPM)
+                    if Path("/sys/fs/cgroup/cgroup.controllers").exists():
+                        raise ValueError("the restored legacy backend needs a v1 boot")
+                    backend.verify(profile(m["profile"]), legacy=True)
+                gate.unlink()
+                return dict(locked=False)
+            from layout import WEB_UNITS
+            for unit in BACKEND_UNITS + WEB_UNITS + ["npu-job-hardware.service"]:
+                if backend.run("systemctl","show",unit,"-p","ActiveState","--value") not in ("failed", "inactive"):
+                    raise ValueError("stop site services before offline switch: "+unit)
+            if list(self.path(backend.BASE + "/private/node/active").glob("[0-9]*")):
+                raise ValueError("unreleased node allocations")
+            backend.stop_idle_scope()
+            installed = backend.run("rpm","-q","slurm-npu-job")
+            if installed not in (RPM_NAME, OLD_RPM):
+                raise ValueError("unexpected installed native version: " + installed)
+            backend.run("rpm","-V",installed)
+            if step == "restore":
+                if not old:
+                    raise ValueError("supply --previous with the trusted 1.1.4 release directory")
+                rpm = old / "artifacts" / (OLD_RPM + ".rpm")
+                if digest(rpm.read_bytes()) != OLD_SHA:
+                    raise ValueError("incorrect recovery RPM")
+            target = RPM_NAME if step == "apply" else OLD_RPM
+            if installed != target:
+                backend.run("rpm", "-U", "--oldpackage", "--test", rpm)
+        elif step in ("lock", "unlock"):
+            raise ValueError("maintenance gate requires a live host")
+        return self.update_policy(m, step == "restore", offline=rpm)
+
+    def update_policy(self, m, revert, offline=None):
         if not m or m["version"] not in (*SOURCE_POLICIES, VERSION):
             raise ValueError("update-policy requires one of: " + ", ".join((*SOURCE_POLICIES, VERSION)))
         if m["phase"] not in ("installed", "updating-policy"):
             raise ValueError("finish the active installation or maintenance operation first")
+        if not offline and m["profile"]["role"] == "standalone" and (m["version"] != VERSION or revert):
+            raise ValueError("native transition requires migrate-v2")
         receipt = m.get("policy_updates", {}).get(VERSION)
         source = receipt["source"] if receipt else m["version"]
         if revert and source == VERSION:
@@ -234,6 +297,8 @@ class Install:
         target = source if revert else VERSION
         if m["version"] == target and m["phase"] == "installed":
             self.file_check(m)
+            if self.live and offline:
+                backend.run("rpm","-V", OLD_RPM if revert else RPM_NAME)
             return dict(version=target, changed=0)
 
         specs = self.specs(m["profile"])
@@ -271,7 +336,7 @@ class Install:
             "arguments.py", "cli.py", "guide.py", "completion.py", "admin.py", "web/index.html", "web/rules.html", "web/style.css", "web/web.js")}
         client_files.update(("/etc/bash_completion.d/npu-job", "/usr/local/share/npu-job.md"))
         client_only = SOURCE_POLICIES[source] == POLICY_VERSION and previous.keys() <= client_files
-        reload_backend = self.live and "backend" in m and not client_only
+        reload_backend = self.live and "backend" in m and not client_only and not offline
         gate = self.path("/var/lib/npu-job-scheduler/admission/maintenance")
         if m["phase"] == "installed":
             if reload_backend:
@@ -288,6 +353,11 @@ class Install:
                 fcntl.flock(admin_lock, fcntl.LOCK_EX)
                 backend.run("systemctl","stop","npu-job-scheduler.service")
 
+            if offline and self.live:
+                native = OLD_RPM if revert else RPM_NAME
+                if not backend.ok("rpm", "-q", native):
+                    backend.run("rpm", "-U", "--oldpackage", offline, timeout=300)
+                backend.run("rpm", "-V", native)
             # Publish new helper modules before their callers; remove them last on revert.
             additions = [name for name, old in previous.items() if old["signature"] is None]
             existing = [name for name, old in previous.items() if old["signature"] is not None]
@@ -326,9 +396,11 @@ class Install:
                 else:
                     raise ValueError("watchdog heartbeat after reload is unavailable")
                 backend.run("systemctl","start","npu-job-scheduler.service")
-        if self.live and not client_only:
+        if self.live and not offline and not client_only:
             backend.run("systemctl","restart","npu-job-web.service")
-        for attempt in range(24):
+        if offline:
+            self.file_check(m)
+        for attempt in range(0 if offline else 24):
             try:
                 self.verify(m)
                 if self.live and "backend" in m:
@@ -475,6 +547,9 @@ def main():
         if act=="adopt": sub.add_argument("--evidence",required=True,type=Path)
     client=p.add_parser("update-policy", help="upgrade the site policy, native QoS, CLI and manuals")
     client.add_argument("--revert", action="store_true", help="restore the previous site policy and registrations")
+    transition=p.add_parser("migrate-v2", help="offline transition from 1.1.4, preserving job and accounting databases")
+    transition.add_argument("step", choices=("lock", "apply", "restore", "unlock"))
+    transition.add_argument("--previous", type=Path, help="trusted unpacked 1.1.4 release")
     web=p.add_parser("configure-web")
     web.add_argument("--bind",dest="web_bind")
     web.add_argument("--port",dest="web_port",type=int)
@@ -490,6 +565,7 @@ def main():
     def action():
         m=read(manager.manifest) if manager.manifest.exists() else None
         if args.action=="inventory": return m or dict(installed=False)
+        if args.action=="migrate-v2": return manager.migrate(m,args.step,rpm,args.previous)
         if args.action=="update-policy": return manager.update_policy(m,args.revert)
         if m and m["phase"]=="updating-policy":
             raise ValueError("finish update-policy or use update-policy --revert")

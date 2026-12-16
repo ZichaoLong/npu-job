@@ -2,7 +2,7 @@
 
 ## 基础环境
 
-计算节点使用 HCE 2.0 aarch64、Python 3.9+、systemd、CANN 兼容驱动及 cgroup v1 的 devices、freezer 控制器。核对 `hostname -s`、`lscpu -e=CPU,NODE,CORE`、`free -m`、`npu-smi info` 和 `/dev/davinci*`。按设备和 CPU 清单填写 profile。站点 `npu_smi` 支持绝对路径。RealMemory 以 MiB 填写，安装器会用 `slurmd -C` 复查。
+计算节点使用 HCE 2.0 aarch64、Python 3.9+、systemd、CANN 兼容驱动及统一 cgroup v2。需要内核支持 cgroup 设备 BPF、冻结、CPU 集合与内存控制。用 `stat -fc %T /sys/fs/cgroup` 核对 `cgroup2fs`，`/proc/1/cgroup` 应仅有 `0::/init.scope`，`findmnt -t cgroup` 应无输出。核对 `hostname -s`、`lscpu -e=CPU,NODE,CORE`、`free -m`、`npu-smi info` 和 `/dev/davinci*`。按设备和 CPU 清单填写 profile。站点 `npu_smi` 支持绝对路径。RealMemory 以 MiB 填写，安装器会用 `slurmd -C` 复查。
 
 从 HCE 签名仓库准备 ACL 工具、MUNGE、MariaDB 服务和 RPM 运行依赖。新机示例在 root 下执行，沿用现有 MUNGE 密钥或现有数据库时保留它们的身份与数据。MariaDB 需允许数据库所在主机的 root 通过 Unix socket 管理本站专库。
 
@@ -12,7 +12,7 @@ test -s /etc/munge/munge.key || /usr/sbin/create-munge-key
 systemctl enable --now munge mariadb
 munge -n | unmunge
 mariadb --protocol=socket -e 'SELECT 1'
-rpm -U --test artifacts/slurm-npu-job-25.11.9-1.product.aarch64.rpm
+rpm -U --test artifacts/slurm-npu-job-25.11.9-2.product.aarch64.rpm
 ```
 
 RPM 测试会列出仍需安装的发行版依赖；由目标机的签名仓库提供。Slurm 和站点组件交给发行包的 `npu-job-site install` 管理。MariaDB 的网络监听和 MUNGE 密钥分发由主机管理员设置。
@@ -41,10 +41,10 @@ getfacl -p /dev/davinci0 /dev/davinci_manager
 
 | site.resource_pool | 调度任务的 CPU 和主存 | 登录进程 |
 |---|---|---|
-| `host` | 沿用宿主对 Slurm 服务和作业进程的原有放置，站点只管理 Device | 遵循主机原有策略 |
-| `shared` | 和开发会话合计进入 `cpuset:/npu-job-dev` 与 `memory:/user.slice` | 主机管理员通过 PAM 和用户服务入口把开发进程放进同一池 |
+| `host` | Slurm 与作业步在 `system.slice` 下，站点只管理 Device | 遵循主机原有策略 |
+| `shared` | 和开发会话共同继承 `user.slice` 的 CPU 集合和内存总限 | 主机管理员通过 PAM 和用户服务入口把开发进程放进同一池 |
 
-两种模式都保留设备凭据检查、设备 cgroup 以及 `devices freezer` 的有限服务委托。模式是安装参数。现有节点更换模式时先排空，在维护窗口退役并按新 profile 安装，需要保留的账户及计账数据按管理员手册保存恢复。
+两种模式都核对设备凭据。作业步在对应 slice 的 `slurmstepd.scope/job_*/step_*/user/task_*` 内，由 Slurm 通过 cgroup BPF 管理设备。主机上的状态核对需要从完整的 cgroup 命名空间执行。模式是安装参数。现有节点更换模式时先排空，在维护窗口退役并按新 profile 安装，需要保留的账户及计账数据按管理员手册保存恢复。
 
 ### 配置共享开发池
 
@@ -58,17 +58,28 @@ vi /etc/npu-job-host/pool.json
 install -m 0755 npu-job-devpool /usr/local/libexec/npu-job-host/
 install -m 0644 npu-job-dev-cpuset.service npu-job-devpool-monitor.service /etc/systemd/system/
 hard=$(python3 -c 'import json; print(int(json.load(open("/etc/npu-job-host/pool.json"))["hard_gib"]))')
-sed "s/@HARD_GIB@/$hard/g" user.slice.conf > /etc/systemd/system/user.slice.d/75-npu-pool.conf
-gcc -O2 -Wall -fPIC -shared -o /tmp/pam_npu_job_devpool.so pam_npu_job_devpool.c -lpam
-install -m 0755 /tmp/pam_npu_job_devpool.so /usr/lib64/security/
+cpus=$(/usr/local/libexec/npu-job-host/npu-job-devpool cpus)
+sed "s/@HARD_GIB@/$hard/g;s/@CPUS@/$cpus/g" user.slice.conf > /etc/systemd/system/user.slice.d/75-npu-pool.conf
+build=$(mktemp -d)
+gcc -O2 -Wall -fPIC -shared -o "$build/pam_npu_job_devpool.so" pam_npu_job_devpool.c -lpam -lsystemd
+install -m 0755 "$build/pam_npu_job_devpool.so" /usr/lib64/security/
+rm "$build/pam_npu_job_devpool.so"
+rmdir "$build"
+install -d /etc/systemd/system/{user@.service.d,user@0.service.d}
+install -m 0644 user-manager.conf /etc/systemd/system/user@.service.d/75-npu-delegate.conf
+install -m 0644 require-pool.conf /etc/systemd/system/user@.service.d/76-npu-pool.conf
+install -m 0644 root-user-manager.conf /etc/systemd/system/user@0.service.d/75-npu-root.conf
+ln -s /dev/null /etc/systemd/system/user@0.service.d/76-npu-pool.conf
 install -m 0644 npu-job-dev-pool npu-job-dev-service /etc/pam.d/
 systemctl daemon-reload
 systemctl enable --now npu-job-dev-cpuset.service npu-job-devpool-monitor.service
 ```
 
-编译 PAM 模块需要 gcc 和 pam-devel。新主机会话栈先备份并留一条独立 root 会话。对照 HCE 的 `password-auth`、`system-auth`、`system-auth-su`、`runuser`，在开发会话放置完成处加入 `session include npu-job-dev-pool`。若要让 root 登录进入系统预留范围，可在实际启用的 `pam_systemd.so` 行前放 `session [success=1 default=ignore] pam_succeed_if.so quiet uid = 0`，并用 `root-user-manager.conf` 作为 `user@0.service.d/` 的服务覆盖。管理员替开发账户启动的系统服务需设置 `Slice=user-<UID>.slice` 和合适的 `PAMName`。上述入口取决于目标机 PAM 栈，逐一核对新登录、root 救援会话及用户服务的 `/proc/PID/cgroup` 和 `Cpus_allowed_list`。
+编译 PAM 模块需要 gcc、pam-devel 和 systemd-devel。新主机会话栈先备份并留一条独立 root 会话。对照 HCE 的 `password-auth`、`system-auth`、`system-auth-su`、`runuser`，在开发会话放置完成处加入 `session include npu-job-dev-pool`。若要让 root 登录进入系统预留范围，可在实际启用的 `pam_systemd.so` 行前放 `session [success=1 default=ignore] pam_succeed_if.so quiet uid = 0`，并用 `root-user-manager.conf` 作为 `user@0.service.d/` 的服务覆盖。管理员替开发账户启动的系统服务需设置 `Slice=user-<UID>.slice` 和合适的 `PAMName`。上述入口取决于目标机 PAM 栈，逐一核对新登录、root 救援会话及用户服务的 `/proc/PID/cgroup` 和 `Cpus_allowed_list`。
 
-检查 `memory/user.slice/memory.limit_in_bytes` 与填入的硬上限，`cpuset/npu-job-dev/cpuset.cpus` 与预留表，以及 `systemctl show slurmd -p DelegateControllers`。在 cgroup v1 中，用户分配的 tmpfs 页面也可计入内存 cgroup。已有进程与已分配页面需另外核对。核对 `vm.panic_on_oom=0`，使内存超限时由内核在受限组内回收进程。退出主机预留前放宽限制、恢复自己备份的 PAM 栈和服务覆盖，重新验证 root 与开发用户登录，再撤下模块与持有服务。
+用 `/usr/local/libexec/npu-job-host/npu-job-devpool check` 核对 `/sys/fs/cgroup/user.slice/` 下的 `memory.max`、`memory.high` 和 `cpuset.cpus.effective`。部分 systemd 版本会接受 AllowedCPUs 但没有设置实际掩码，启动服务会补齐 cpuset 控制器并核验。普通开发会话先交给 logind，在已归组时保留子组。缺少原生会话的入口由 PAM 申请瞬态 scope，验证失败则拒绝开发会话。启动开发服务前也应添加 `require-pool.conf`。
+
+`status` 查看总量，`audit` 检查仍活跃的开发进程和映射 UID。监控每 5 秒读取 `memory.current` 与 `memory.events`，跨过告警值、硬限命中计数或 OOM 计数变化时记录日志。每 15 分钟做归组检查。两次采样之间的短时用量尖峰可能漏报。告警线不施加节流。tmpfs 页面参与计费，已有进程与已分配页面需另行核对。核对 `vm.panic_on_oom=0`，使内存超限时由内核在受限组内回收进程。退出主机预留前放宽限制、恢复自己备份的 PAM 栈和服务覆盖，重新验证 root 与开发用户登录，再撤下模块与资源池服务。
 
 ## 登录提示
 

@@ -102,7 +102,7 @@ class Service:
                         j.user_hold=action=="hold"
                         j.eligible=j.native_ready and not j.user_hold
                     elif action=="terminal-ready" and j.interactive and j.state in ("starting","running"):
-                        if f"/job_{j.native}/" not in node.membership(pid) + "/":
+                        if node.task_job(node.membership(pid), node.SITE) != int(j.native):
                             raise ValueError("terminal must belong to this allocation")
                         if j.terminal_ready < 0:
                             j.terminal_ready = self.p.now
