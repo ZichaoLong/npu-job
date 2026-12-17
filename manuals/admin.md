@@ -106,3 +106,43 @@ systemctl stop slurmdbd
 ## 安装、验收及退出
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
+
+## 从 2.0.0 更新
+
+两个角色均保留原生 RPM 和调度账本。先核对旧版 `verify` 和系统配置，排空队列，暂停分配并做冷备。在新发行目录运行 `./npu-job-site update-policy` 和 `./npu-job-site verify`，再核对 `npu-job admin audit` 和网页，恢复分配。若需回退，先排空队列并停用额外的容器清理计时器。在同一新版发行目录执行 `./npu-job-site update-policy --revert`，使用旧版 `verify` 复核。回退不删除个人镜像、额外网页、容器和运行时配置。管理这些站点自有文件时须单独备份。
+
+## 选配镜像作业
+
+先验证普通账户在作业内外可访问同一个本地 Rootless Podman 库，设置 subuid/subgid、用户运行目录和储存配额。需要支持保留附加组的 crun，先在无直用授权的用户下验证作业外、不同分配之间的设备访问。建议由管理员维护只读的分版本公共镜像库，使用 `additionalimagestores`。已有派生镜像仍可能引用旧层，先检查引用再退役。
+
+在计算后端安装仅管理员可改的 `/etc/npu-job/containers.json`。未安装时可照常使用无镜像作业。以下路径是示例，驱动目录按相同路径只读绑定。
+
+```json
+{"podman":"/usr/bin/podman","driver_paths":["/usr/local/Ascend/driver"],"shm_size":"4g"}
+```
+
+容器沿用作业的 cgroup、附加组和宿主网络。只传入获配的设备、驱动控制节点和明确的绑定。宿主回环服务对容器可见。同账户仍能在作业外管理自己的容器，禁止普通用户访问特权引擎。`/run/npu-job/allocation.json` 只读提供 `job`、`generation`、`attempt` 和宿主 `devices`，程序使用框架返回的本地序号。作业号、设备列表和宿主代理变量不额外写入镜像环境。默认不创建镜像声明的匿名卷。镜像需提供所用命令，交互默认需要 Bash。
+
+每次启动以个人身份登记在 `~/.local/state/npu-job/containers`，私有镜像暂用 `localhost/npu-job-pin` 下的独立标签保护。请勿在作业存续期间强制删除镜像、清空镜像库、手动重启或改名受管容器。失败时先看 `npu-job show JOBID`、`podman ps -a` 和容器日志。`--keep` 不承诺突然断电后能找回所有修改。使用 `show` 建议的 `commit --config` 可复用原启动配置，仍须在目标环境检查依赖、入口和用户设置。
+
+站点启用镜像时，将 `host/containers/` 的配套单元安装到 `/etc/systemd/user/`，为开发账户启用用户管理器与 linger，以各账户身份执行下列命令。停用时先完成回收，再 `disable --now` 该计时器。不要从 root 的计时器运行个人引擎。
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now npu-job-containers.timer
+journalctl --user -u npu-job-containers.service
+```
+
+正常退出由 Podman 移除临时容器。强制退出后，计时器交叉核对新鲜队列、Slurm、授权、作业 cgroup、容器 ID 和进程。遇到身份不符、PID 仍在使用或状态不明时保留现场。保留的容器不会被强制删除。个人引擎报错时检查项目配额、临时空间和用户服务日志。
+
+## 增加站点指南
+
+管理员可把静态 HTML 片段放在独立目录的 `index.html`，在 `/etc/npu-job/web.d/` 下为每页建立一个 JSON 文件，然后重启 `npu-job-web.service`。下面让指南排在第一位，打开根地址仍先看概览。
+
+```json
+{"title":"本站指南","path":"/site/","directory":"/usr/local/share/site-guide","position":0,"homepage":false}
+```
+
+`position` 为 0 到 3，表示前面有几个内置页面。同一位置按配置文件名排序。最多一页可设 `homepage` 为 true。内置概览和手册始终可通过 `/index.html#overview`、`/index.html#guide` 访问。路径只允许小写字母开头的单段字母、数字和短横线。全部文件和路径组件须 root 所有、其他人不可写，禁止符号链接。页面和配置各限 512 KiB。网页服务需能读取。
+
+只提供正文，示例为 `<h1>本站指南</h1><article><h2>入门</h2><p>先看 <a href="/index.html#guide">作业手册</a>。</p></article>`。可使用文本、标题、列表、表格、代码和本页或站内章节链接。仅接受有限的 HTML 标签以及 id、class 和受限 href。网页不执行扩展脚本，也不提供目录浏览。配置有误时跳过该页，检查服务日志。页面对能访问本站网页的所有人可见，禁止放入账户秘密。

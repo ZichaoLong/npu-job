@@ -1,16 +1,17 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>NPU 作业 · 集群概览</title><link rel="stylesheet" href="style.css"><script defer src="web.js"></script></head>
-<body><header><div class="top"><a class="brand" href="#overview"><span class="mark" aria-hidden="true">▦</span>NPU 作业</a><nav aria-label="页面"><a id="tab-overview" href="#overview">集群概览</a><a id="tab-guide" href="#guide">使用手册</a><a href="rules.html">规则与示例</a></nav><span id="cluster"></span></div></header>
+<body><header><div class="top"><a class="brand" href="#overview"><span class="mark" aria-hidden="true">▦</span>NPU 作业</a><nav aria-label="页面"><a id="tab-overview" href="#overview">集群概览</a><a id="tab-guide" href="#guide">作业手册</a><a href="rules.html">规则与示例</a></nav><span id="cluster"></span></div></header>
 <main><section id="overview"><div class="title"><div><p class="eyebrow" id="node">—</p><h1>集群概览</h1></div><div class="fresh"><span id="health" role="status">正在读取</span><time id="stamp"></time></div></div>
 <div class="summary"><article><span>实际持卡</span><strong id="allocated">—</strong><small id="capacity"></small></article><article><span>运行作业</span><strong id="running">—</strong><small id="startingCount"></small></article><article><span>排队作业</span><strong id="waiting">—</strong><small id="restoring"></small></article><article><span>主机可用内存</span><strong id="mem">—</strong><small id="load"></small></article></div>
 <section class="panel"><div class="panelhead"><h2>NPU Device</h2><p id="hardwareTime"></p></div><p class="key"><i class="swatch assigned"></i> 已分配 <i class="swatch available"></i> 可调度 <i class="swatch offline"></i> 维护 <span>显存与进程取自驱动</span></p><div id="devices"></div></section>
 <section class="panel"><div class="panelhead"><h2>作业队列</h2><div class="filters"><label>状态 <select id="state"><option value="">全部</option><option value="active">持卡</option><option value="starting">待节点接单</option><option value="queued">等待</option></select></label><label>查找 <input id="query" type="search" placeholder="用户或 JobID"></label></div></div><div class="scroll"><table><thead><tr><th>JobID</th><th>用户</th><th>QoS</th><th>类型</th><th>状态</th><th>Device</th><th>保障剩余</th><th>排队情况</th></tr></thead><tbody id="jobs"></tbody></table></div><p id="empty"></p><article id="detail" hidden><div class="panelhead"><h3 id="detailTitle"></h3><button id="close" type="button">收起</button></div><dl id="detailFields"></dl></article></section></section>
 <section id="guide" hidden aria-labelledby="guide-title">
-  <h1 id="guide-title">使用手册</h1>
+  <h1 id="guide-title">作业手册</h1>
   <div class="guide">
     <aside aria-label="手册目录">
       <a href="#guide-submit">提交和查看</a>
       <a href="#guide-connect">进入已有作业</a>
+      <a href="#guide-image">使用 Podman 镜像</a>
       <a href="#guide-tier">选择作业 QoS</a>
       <a href="#guide-time">保障与排队</a>
       <a href="#guide-recovery">抢占与接续</a>
@@ -37,8 +38,47 @@
         <pre><code>{{example:connect}}
 {{example:connect}} -- pwd</code></pre>
         <p>第一条命令在指定作业内新开 Bash。可以输入命令、切换目录，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 中断前台命令，再继续工作。输入 <code>exit</code> 退出这个附加终端，原脚本作业继续。第二条命令执行一次 <code>pwd</code> 后返回。</p>
-        <p>同时持有多份作业时，分别用对应的 JobID 进入。在作业终端运行 <code>npu-job devices</code> 核对本次分配的设备。正在排队或重排的作业须等到获配后才能连接。</p>
+        <p>同时持有多份作业时，分别用对应的 JobID 进入。在宿主作业步运行 <code>npu-job devices</code> 核对本次分配的设备。正在排队或重排的作业须等到获配后才能连接。</p>
       </article>
+      <article id="guide-image"><h2>使用 Podman 镜像</h2>
+<p>在开通镜像作业的站点，用 <code>podman images</code> 选一个已有镜像，把 <code>IMAGE</code> 换成镜像名或 ID。作业外用 Rootless Podman 构建和管理，获配后才会启动容器。与直接运行的作业共用排队、保障和时限规则。</p>
+<pre><code class="language-bash">npu-job submit --image IMAGE -v &quot;$PWD:/work&quot; -w /work -- python ./train.py
+npu-job submit --interactive --image IMAGE --keep
+</code></pre>
+<p>第一条把当前目录挂载为 <code>/work</code> 并在其中执行训练。<code>-v</code> 可重复，挂载只读数据时在末尾加 <code>:ro</code>。默认不挂载家目录或项目。脚本作业省略命令时使用镜像的默认命令。</p>
+<p>第二条打开 Bash，供修改依赖。输入 <code>exit</code> 交还设备，在作业外用 <code>npu-job show JOBID</code> 复制保存命令，换一个新标签。<code>--keep</code> 只为交互作业保留容器，仍占磁盘。确认 <code>podman commit</code> 成功后再 <code>podman rm</code>。不加 <code>--keep</code>，退出后自动移除临时容器。</p>
+<details><summary>进入、重排与保存</summary><div class="scroll"><table>
+<thead>
+<tr>
+<th>操作</th>
+<th>影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>npu-job connect JOBID</code></td>
+<td>进入该作业的同一容器。加 <code>--host</code> 进入宿主作业步</td>
+</tr>
+<tr>
+<td><code>npu-job connect JOBID -- python -V</code></td>
+<td>执行一次，标准输入输出可接 SSH 或管道。需要终端时加 <code>--tty</code></td>
+</tr>
+<tr>
+<td>同一镜像提交多份作业</td>
+<td>各自修改独立。指向同一宿主目录的可写挂载会共享修改</td>
+</tr>
+<tr>
+<td>重排后再次获配</td>
+<td>用提交时的镜像 ID 启动新容器。检查点写入挂载目录，容器内临时修改不会恢复</td>
+</tr>
+<tr>
+<td><code>podman stop</code> 与 <code>npu-job cancel</code></td>
+<td>前者停止主容器，主任务随之结束。后者取消整份作业</td>
+</tr>
+</tbody>
+</table></div>
+<p>保存镜像不包含挂载文件和进程状态。容器内写入的凭据可能被保存，发布前请检查。作业内手动另起的容器由本人管理，<code>connect</code>、<code>--keep</code> 和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
+</details></article>
       <article id="guide-tier">
         <h2>选择作业 QoS（Quality of Service）</h2>
         <p>提交时用 <code>--qos</code> 选择账户已获准使用的 QoS。</p>

@@ -56,7 +56,7 @@ class NativeRecords(unittest.TestCase):
         with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, data)), \
                 patch.object(cli.subprocess, "check_output", return_value="test-node\n"), \
                 patch.object(cli.os, "getuid", return_value=71), patch.object(cli.os, "execv") as launch:
-            args = argparse.Namespace(job="80_0", node=None, command=[])
+            args = argparse.Namespace(job="80_0", node=None, command=[], tty=False, host=False)
             cli.enter_job(args, argparse.ArgumentParser())
             self.assertIn("--jobid=81", launch.call_args.args[1])
             for bad in ("80", "80_2", "80_17"):

@@ -1,0 +1,7 @@
+[Unit]
+Description=Check the current user's completed Podman jobs
+[Timer]
+OnCalendar=*-*-* *:*:00,20,40
+AccuracySec=3s
+[Install]
+WantedBy=timers.target

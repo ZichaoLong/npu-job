@@ -47,6 +47,15 @@ def overview_page():
                           lambda _: "\n" + rows, page, flags=re.S)
     if count != 1:
         raise ValueError("expected one QoS list on the dashboard")
+    section = manual().split("## 使用 Podman 镜像\n", 1)[1].split("\n## ", 1)[0]
+    html = MarkdownIt("commonmark", {"html": False}).enable("table").render(section)
+    start, detail = html.split("<table>", 1)
+    article = ('<article id="guide-image"><h2>使用 Podman 镜像</h2>\n' + start +
+               '<details><summary>进入、重排与保存</summary><div class="scroll"><table>' +
+               detail.replace("</table>", "</table></div>") + '</details></article>')
+    page,count = re.subn(r'<article id="guide-image">.*?</article>', lambda _: article, page, flags=re.S)
+    if count != 1:
+        raise ValueError("expected one container section")
     return page
 
 
@@ -73,7 +82,7 @@ def rules_page():
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>规则与示例 · NPU 作业</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
 <body><header><div class="top"><a class="brand" href="./#overview">NPU 作业</a><nav aria-label="页面">
-<a href="./#overview">集群概览</a><a href="./#guide">使用手册</a><a href="rules.html" aria-current="page">规则与示例</a>
+<a href="./#overview">集群概览</a><a href="./#guide">作业手册</a><a href="rules.html" aria-current="page">规则与示例</a>
 </nav></div></header><main><h1>规则与示例</h1><div class="guide rules"><aside aria-label="目录">
 {''.join(menu)}</aside><div>{''.join(body)}</div></div></main></body></html>
 """

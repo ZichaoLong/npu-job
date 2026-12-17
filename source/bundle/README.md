@@ -34,7 +34,7 @@ ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 <user>@<ip>
 
 ## 核验、回退与卸载
 
-`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。仅登录前端可使用 `update-policy` 和 `update-policy --revert`。两端都需核对版本与集群配置。
+`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。从 2.0.0 升级两种角色均可在排空后使用 `update-policy` 和 `update-policy --revert`。可选镜像运行时、按账户回收和额外网页见 `manuals/admin.md`。两端都需核对版本与集群配置。
 
 完整退役时先排空等待、运行和恢复队列。在已装发行目录执行以下命令。
 

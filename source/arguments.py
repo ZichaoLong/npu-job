@@ -75,13 +75,13 @@ def admin_commands(parser):
 def build_parser():
     parser = argparse.ArgumentParser(prog="npu-job", description="提交 NPU 作业，查看队列和设备分配。",
                                      formatter_class=FORMAT, epilog="常用示例\n  " + "\n  ".join(
-                                         EXAMPLES[k] for k in ("script", "interactive", "queue", "connect")))
+                                         EXAMPLES[k] for k in ("script", "interactive", "image", "queue", "connect")))
     group = parser.add_subparsers(dest="action", title="命令", metavar="COMMAND", required=True)
-    submit = add(group, "submit", "提交脚本作业或交互作业",
+    submit = add(group, "submit", "提交脚本作业或交互作业，--image 使用 Podman 镜像",
                  detail="脚本作业执行 -- 后的命令。交互作业用 --interactive 打开终端。\n\n"
                         "可按账户授权选择作业 QoS\n" + qos_help(),
                  examples=(EXAMPLES["script"],
-                           "npu-job submit --interactive --time 30m"))
+                           "npu-job submit --interactive --time 30m", EXAMPLES["image"], EXAMPLES["debug"]))
     submit.add_argument("--interactive", "--shell", action="store_true",
                         help=f"获配后打开交互终端，最长 {INTERACTIVE_SECONDS // 60} 分钟")
     devices = submit.add_mutually_exclusive_group()
@@ -90,6 +90,11 @@ def build_parser():
     submit.add_argument("--qos", choices=tuple(QOS), default="standard", help="按账户授权选择作业 QoS，默认 standard")
     submit.add_argument("--time", type=duration, metavar="DURATION", help="累计持卡时限，例如 30m 或 2h。省略单位按分钟")
     submit.add_argument("--no-backfill", action="store_true", help="仅等待正式轮次，放弃提前借用空卡")
+    submit.add_argument("--image", metavar="IMAGE", help="用本地 Rootless Podman 镜像，提交时固定 ID，不拉取。先用 podman images 查看")
+    submit.add_argument("-v", "--volume", action="append", default=[], metavar="HOST:DEST[:ro|rw]",
+                        help="挂载文件或目录，可重复。默认不挂载项目和家目录")
+    submit.add_argument("-w", "--workdir", metavar="DIR", help="容器内的绝对工作目录")
+    submit.add_argument("--keep", action="store_true", help="交互镜像作业退出后保留容器。用 show 查看 podman commit 保存命令")
     submit.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
                         help="在 -- 后填写启动命令及参数。脚本作业重排后会再次执行这条命令")
     queue = add(group, "queue", "查看所有活动作业及等待原因")
@@ -99,12 +104,14 @@ def build_parser():
     show.add_argument("job", metavar="JOBID", help=JOBID)
     for command in (queue, status, show):
         command.add_argument("--json", action="store_true", help="输出一次 JSON 快照")
-    connect = add(group, "connect", "进入本人已获配且正在运行的作业",
+    connect = add(group, "connect", "进入本人运行中的作业容器或宿主作业步",
                   examples=(EXAMPLES["connect"], "npu-job connect JOBID -- python -V"))
     connect.add_argument("--node", metavar="NODE", help="选择该作业分配到的节点，写在 JOBID 前")
+    connect.add_argument("--host", action="store_true", help="进入获配宿主作业步。默认进入当前作业容器（如有）")
+    connect.add_argument("--tty", action="store_true", help="为指定命令分配终端。无命令时默认打开交互终端")
     connect.add_argument("job", metavar="JOBID", help=JOBID)
     connect.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
-                         help="在 -- 后填写要执行的命令。省略时打开交互 Bash")
+                         help="在 -- 后填写要执行的命令。默认无伪终端，适合 SSH 和管道。省略命令时打开交互 Bash")
     for name, summary in (
         ("hold", "暂时挂起本人正在排队或等待恢复的作业"),
         ("resume", "让本人已挂起的作业恢复排队"),

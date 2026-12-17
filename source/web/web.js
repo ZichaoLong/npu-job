@@ -28,7 +28,7 @@ function page() {
         if ((id==='guide')===guide) link.setAttribute('aria-current','page');
         else link.removeAttribute('aria-current');
     }
-    document.title='NPU 作业 · '+(guide?'使用手册':'集群概览');
+    document.title='NPU 作业 · '+(guide?'作业手册':'集群概览');
     if (guide && location.hash!=='#guide') document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
 function renderJobs() {

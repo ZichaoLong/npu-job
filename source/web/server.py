@@ -7,10 +7,10 @@ import json
 from pathlib import Path
 import socket
 import sys
-from urllib.parse import urlsplit
 
 ASSETS=Path(__file__).resolve().parent
 sys.path.insert(0,str(ASSETS.parent))
+from pages import Pages
 from guide import expand_examples
 from settings import SITE, read_site
 from status_data import read_queue, read_status
@@ -18,6 +18,9 @@ from status_data import read_queue, read_status
 FILES={"/":("index.html","text/html; charset=utf-8"),"/index.html":("index.html","text/html; charset=utf-8"),
        "/rules.html":("rules.html","text/html; charset=utf-8"),
        "/web.js":("web.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8")}
+PAGES = Pages()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version="NPU-job"
     def respond(self,code,kind,body):
@@ -32,12 +35,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.command!="HEAD":
             self.wfile.write(body)
     def do_GET(self):
-        path=urlsplit(self.path).path
+        path=self.path.partition("?")[0]
+        if path == "/" and PAGES.home:
+            path = PAGES.home
+        if path in PAGES.entries:
+            self.respond(200,"text/html; charset=utf-8",PAGES.page(path).encode())
+            return
         if path in FILES:
             name,kind=FILES[path]
             body = (ASSETS / name).read_bytes()
             if name == "index.html":
                 body = expand_examples(body.decode()).encode()
+            if name.endswith(".html"):
+                body = PAGES.builtin(name, body.decode()).encode()
             self.respond(200,kind,body)
         elif path in ("/api/queue","/api/status"):
             try:

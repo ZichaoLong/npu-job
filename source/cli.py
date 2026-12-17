@@ -22,6 +22,7 @@ from guide import qos_help, web_hint
 from arguments import build_parser, commands
 from policy import INTERACTIVE_SECONDS, public_rules
 import interactive_session
+import containers
 from status_data import read_queue, read_status
 
 BIN=Path(SITE["client_bin"])
@@ -97,15 +98,21 @@ def enter_job(args, parser):
     if node not in nodes:
         parser.error("Select --node from this job's allocated nodes")
     command=args.command[1:] if args.command[:1]==["--"] else args.command
-    opts=["srun","--jobid="+native,"--overlap","--nodes=1","--ntasks=1","--nodelist="+node,"--pty"]
-    os.execv(BIN/"srun",[*opts,*(command or ["/bin/bash","-i"])])
+    tty = args.tty or not command
+    opts=["srun","--jobid="+native,"--overlap","--nodes=1","--ntasks=1","--nodelist="+node]
+    if tty:
+        opts.append("--pty")
+    command = command or ["/bin/bash", "-i"]
+    if not args.host and containers.lookup(native):
+        command = containers.wrapper("exec", native, "tty" if tty else "pipe", *command)
+    os.execv(BIN/"srun",[*opts,*command])
 
 def gateway(args, argv):
     user = pwd.getpwuid(os.getuid()).pw_name
     remote = "exec " + shlex.join(["/usr/local/bin/npu-job", *argv])
     if args.action == "submit":
         remote = "cd -- " + shlex.quote(os.getcwd()) + " && " + remote
-    terminal = "-tt" if args.action == "connect" or (args.action == "submit" and args.interactive) else "-T"
+    terminal = "-tt" if (args.action == "connect" and (args.tty or not args.command)) or (args.action == "submit" and args.interactive) else "-T"
     os.execvp("ssh", ["ssh", terminal, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                       "-l", user, SITE["control_ssh"], remote])
 
@@ -127,6 +134,13 @@ def main():
         argv = [*argv, "--help"]
     if argv[:1] == ["shell"]:
         argv = ["submit", "--interactive", *argv[1:]]
+    if argv[:1] == ["connect"]:
+        # argparse.REMAINDER consumes everything after JobID. Also accept
+        # connect JOBID --host/--tty, without rewriting anything after --.
+        prefix = []
+        while len(argv) > 2 and argv[1].split("_")[0].isdigit() and argv[2] in ("--host", "--tty"):
+            prefix.append(argv.pop(2))
+        argv[1:1] = prefix
     args = parser.parse_args(argv)
     if argv[0] == "help":
         for name in args.topic:
@@ -206,6 +220,14 @@ def main():
             return
         view=snapshot()
         j=next((x for x in view["jobs"] if x["key"]==args.job),None)
+        container = containers.lookup(args.job) if not j or j["uid"] == os.getuid() else None
+        if container and args.json:
+            print(json.dumps({**(j or {"key": args.job, "state": "archived"}), "container": container},
+                             ensure_ascii=False, indent=2))
+            return
+        if container:
+            containers.describe(container)
+            sys.stdout.flush()
         if not j:
             os.execv(BIN/"sacct",["sacct","-j",args.job,"-X","-o","JobID,User,State,Elapsed,AllocTRES"])
         rules=view.get("rules") or public_rules()
@@ -272,6 +294,12 @@ def main():
     opts=[f"--gres={gres}",f"--comment=as1:{ticket}:{int(not args.no_backfill)},{args.time or -1},{'i' if interactive else 'b'}"]
     opts.append("--qos="+q)
     command=args.command[1:] if args.command[:1]==["--"] else args.command
+    token = None
+    if args.image is not None:
+        token = containers.request(args, command)
+        command = containers.wrapper("start", token)
+    elif args.keep or args.workdir or args.volume:
+        parser.error("--keep、-v 和 -w 需要 --image")
     if interactive:
         # A submission made inside another job must request its own allocation.
         env = {k: v for k, v in os.environ.items()
@@ -286,6 +314,8 @@ def main():
     if result.returncode: sys.exit(result.returncode)
     match=re.search(r"Submitted batch job (\d+)",result.stdout)
     if match:
+        if token:
+            containers.register(token, match[1])
         print("Device",device_list(sum(1<<i for i in dev)) if dev else f"任意 {n}",
               "· QoS",q, "· 回填", "关" if args.no_backfill else "开",
               "· npu-job show",match[1])

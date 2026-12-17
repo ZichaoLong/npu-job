@@ -4,9 +4,11 @@ _npu_job_complete() {
     local -a words=("${COMP_WORDS[@]}") args=()
     COMPREPLY=()
     if declare -F _get_comp_words_by_ref >/dev/null; then
-        _get_comp_words_by_ref -n = cur words cword
+        _get_comp_words_by_ref -n =: cur words cword
         args=("${words[@]:1:cword-1}" "$cur")
-        if [[ $COMP_WORDBREAKS == *'='* && $cur == --*=* ]]; then
+        if [[ $COMP_WORDBREAKS == *:* && $cur == *:* ]]; then
+            trim=${cur%:*}:
+        elif [[ $COMP_WORDBREAKS == *'='* && $cur == --*=* ]]; then
             trim=${cur%%=*}=
         fi
     else

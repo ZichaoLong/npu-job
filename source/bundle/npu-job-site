@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.1.4": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0"}
 OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
 OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 MIGRATION_GATE = "cgroup-v2-" + VERSION
@@ -229,7 +229,7 @@ class Install:
         """Keep data and service enablement intact during an offline switch."""
         if not m or m["profile"]["role"] != "standalone":
             raise ValueError("use migrate-v2 only with an installed standalone role")
-        if m["version"] not in (*SOURCE_POLICIES, VERSION):
+        if m["version"] not in ("1.1.4", VERSION) or m.get("policy_updates", {}).get(VERSION, {}).get("source") == "2.0.0":
             raise ValueError("unsupported installed version")
         if self.live:
             gate = self.path(backend.BASE + "/admission/maintenance")
@@ -288,10 +288,10 @@ class Install:
             raise ValueError("update-policy requires one of: " + ", ".join((*SOURCE_POLICIES, VERSION)))
         if m["phase"] not in ("installed", "updating-policy"):
             raise ValueError("finish the active installation or maintenance operation first")
-        if not offline and m["profile"]["role"] == "standalone" and (m["version"] != VERSION or revert):
-            raise ValueError("native transition requires migrate-v2")
         receipt = m.get("policy_updates", {}).get(VERSION)
         source = receipt["source"] if receipt else m["version"]
+        if not offline and m["profile"]["role"] == "standalone" and source == "1.1.4" and (m["version"] != VERSION or revert):
+            raise ValueError("native transition requires migrate-v2")
         if revert and source == VERSION:
             raise ValueError("there is no recorded upgrade to reverse")
         target = source if revert else VERSION

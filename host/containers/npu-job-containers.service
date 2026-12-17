@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile the current user's completed Podman jobs
+ConditionUser=!root
+ConditionPathExists=/etc/npu-job/containers.json
+ConditionDirectoryNotEmpty=%h/.local/state/npu-job/containers/pending
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/npu-job-scheduler/containers.py sweep
+TimeoutStartSec=180
+UMask=0077

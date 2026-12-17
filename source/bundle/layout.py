@@ -9,7 +9,7 @@ from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
 RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"
@@ -21,7 +21,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
                  "slurmd.service", "npu-job-scheduler.service"]
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
-CLIENT = "guide arguments cli completion notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
+CLIENT = "guide arguments cli completion containers notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
 BACKEND = "admin common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 
@@ -65,7 +65,7 @@ def objects(src, data, manual):
         copy(LIB+"/"+name+".py",name+".py",0o755 if name in ("admin","node") else 0o644)
     for name in ("__init__.py", "cann.py"):
         copy(LIB + "/adapters/" + name, "adapters/" + name)
-    for name in ("index.html","rules.html","web.js","style.css","server.py"):
+    for name in ("index.html","rules.html","web.js","style.css","server.py","pages.py"):
         copy(LIB+"/web/"+name,"web/"+name)
     copy(LIB+"/interactive.bash","interactive.bash")
     copy("/usr/local/bin/npu-job","packaging/npu-job",0o755)

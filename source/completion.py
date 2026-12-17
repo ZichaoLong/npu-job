@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import subprocess
 
 from arguments import commands
 from settings import SITE
@@ -60,6 +61,14 @@ def values(action, arg, prefix):
         return job_ids(action)
     if arg.dest == "user":
         return account_names(action)
+    if arg.dest == "image" and not SITE["control_ssh"]:
+        import containers
+        try:
+            out = containers.run("images", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}", timeout=.8)
+            return [item for item in out.stdout.split() if not item.startswith(("localhost/npu-job-pin:", "<"))
+                    and re.fullmatch("[a-zA-Z0-9._:/-]+", item)]
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return []
     if arg.dest == "node":
         node = read_queue().get("node") if SITE["snapshot_url"] else SITE["node"]
         return [node] if node else []
@@ -121,7 +130,7 @@ def operands(parser, before, current):
             for group in parser._mutually_exclusive_groups:
                 if used.intersection(group._group_actions):
                     used.update(group._group_actions)
-            flags = [name for name, arg in options.items() if arg not in used]
+            flags = [name for name, arg in options.items() if arg not in used or arg.dest == "volume"]
             if operand is not None and operand.nargs == argparse.REMAINDER:
                 flags.append("--")
             return flags
