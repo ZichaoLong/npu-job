@@ -77,7 +77,7 @@ npu-job submit --interactive --image IMAGE --keep
 </tr>
 </tbody>
 </table></div>
-<p>保存镜像不包含挂载文件和进程状态。容器内写入的凭据可能被保存，发布前请检查。作业内手动另起的容器由本人管理，<code>connect</code>、<code>--keep</code> 和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
+<p>按 <code>show</code> 提示保存时，工作目录恢复为镜像原值，未设置时为 <code>/</code>。原镜像没有入口和默认命令时使用 <code>/bin/bash</code>。挂载文件和进程状态不会保存。容器内写入的凭据可能被保存，发布前请检查。作业内手动另起的容器由本人管理，<code>connect</code>、<code>--keep</code> 和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
 </details></article>
       <article id="guide-tier">
         <h2>选择作业 QoS（Quality of Service）</h2>

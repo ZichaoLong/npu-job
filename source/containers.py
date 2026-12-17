@@ -81,6 +81,17 @@ def volume(spec):
     return f"{source}:{target}:{parts[2] if len(parts)==3 else 'rw'}"
 
 
+def commit_config(original):
+    # Podman merges --config into the stopped container. Omitting these
+    # fields would preserve the job's -w or even a one-off debug command.
+    result = dict(original)
+    if not result.get("WorkingDir"):
+        result["WorkingDir"] = "/"
+    if not (result.get("Cmd") or result.get("Entrypoint")):
+        result["Cmd"] = ["/bin/bash"]
+    return result
+
+
 def request(args, command):
     if args.keep and not args.interactive:
         raise ValueError("--keep 仅用于 --interactive --image 调试")
@@ -108,7 +119,7 @@ def request(args, command):
                 private=private, volumes=mounts, workdir=args.workdir, command=command,
                 created=time.time(), token=token, uid=os.getuid())
     if args.keep:
-        save(root / "config.json", image["Config"])
+        save(root / "config.json", commit_config(image.get("Config") or {}))
     save(root / "request.json", data)
     save(STATE / "pending" / token, {})
     if private:

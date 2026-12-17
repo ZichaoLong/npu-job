@@ -107,7 +107,7 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.0.0 更新
+## 从 2.0.0 或 2.1.0 更新
 
 两个角色均保留原生 RPM 和调度账本。先核对旧版 `verify` 和系统配置，排空队列，暂停分配并做冷备。在新发行目录运行 `./npu-job-site update-policy` 和 `./npu-job-site verify`，再核对 `npu-job admin audit` 和网页，恢复分配。若需回退，先排空队列并停用额外的容器清理计时器。在同一新版发行目录执行 `./npu-job-site update-policy --revert`，使用旧版 `verify` 复核。回退不删除个人镜像、额外网页、容器和运行时配置。管理这些站点自有文件时须单独备份。
 
@@ -123,7 +123,7 @@ systemctl stop slurmdbd
 
 容器沿用作业的 cgroup、附加组和宿主网络。只传入获配的设备、驱动控制节点和明确的绑定。宿主回环服务对容器可见。同账户仍能在作业外管理自己的容器，禁止普通用户访问特权引擎。`/run/npu-job/allocation.json` 只读提供 `job`、`generation`、`attempt` 和宿主 `devices`，程序使用框架返回的本地序号。作业号、设备列表和宿主代理变量不额外写入镜像环境。默认不创建镜像声明的匿名卷。镜像需提供所用命令，交互默认需要 Bash。
 
-每次启动以个人身份登记在 `~/.local/state/npu-job/containers`，私有镜像暂用 `localhost/npu-job-pin` 下的独立标签保护。请勿在作业存续期间强制删除镜像、清空镜像库、手动重启或改名受管容器。失败时先看 `npu-job show JOBID`、`podman ps -a` 和容器日志。`--keep` 不承诺突然断电后能找回所有修改。使用 `show` 建议的 `commit --config` 可复用原启动配置，仍须在目标环境检查依赖、入口和用户设置。
+每次启动以个人身份登记在 `~/.local/state/npu-job/containers`，私有镜像暂用 `localhost/npu-job-pin` 下的独立标签保护。请勿在作业存续期间强制删除镜像、清空镜像库、手动重启或改名受管容器。失败时先看 `npu-job show JOBID`、`podman ps -a` 和容器日志。`--keep` 不承诺突然断电后能找回所有修改。`show` 建议的 `commit --config` 复用原工作目录，未指定时恢复到 `/`。原镜像既无 ENTRYPOINT 又无 CMD 时，使用 `/bin/bash` 作为默认命令，避免保留调试命令。Podman 合并元数据时可能添加 `container` 和 `TERM`。发布前检查依赖、镜像配置和文件。
 
 站点启用镜像时，将 `host/containers/` 的配套单元安装到 `/etc/systemd/user/`，为开发账户启用用户管理器与 linger，以各账户身份执行下列命令。停用时先完成回收，再 `disable --now` 该计时器。不要从 root 的计时器运行个人引擎。
 

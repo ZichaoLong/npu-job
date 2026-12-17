@@ -90,7 +90,25 @@ class ImageJob(unittest.TestCase):
             c.launch(token)
         self.assertNotIn("--rm", self.calls[-1])
         self.assertIn("--config", c.lookup("9")["save_command"])
-        self.assertEqual(json.loads((c.directory(token) / "config.json").read_text()), self.info["Config"])
+        self.assertEqual(json.loads((c.directory(token) / "config.json").read_text()),
+                         dict(self.info["Config"], WorkingDir="/"))
+
+    def test_keep_does_not_inherit_the_debug_directory_or_command(self):
+        self.info["Config"] = {"WorkingDir": "", "Cmd": [], "Entrypoint": None}
+        args = cli.build_parser().parse_args(["submit", "--image", "demo:1", "--interactive",
+                                              "--keep", "-w", "/project"])
+        token = c.request(args, ["bash", "-ec", "private-argument"])
+        config = json.loads((c.directory(token) / "config.json").read_text())
+        self.assertEqual(config["WorkingDir"], "/")
+        self.assertEqual(config["Cmd"], ["/bin/bash"])
+        self.assertNotIn("private-argument", str(config))
+
+    def test_keep_preserves_entrypoint_only_and_explicit_defaults(self):
+        for config in (dict(Entrypoint=["python", "main.py"], WorkingDir="/app"),
+                       dict(WorkingDir="/app", Cmd=["run"], Entrypoint=["env"], Env=["MODEL=v2"])):
+            self.assertEqual(c.commit_config(config), config)
+        self.assertEqual(c.commit_config({"Entrypoint": ["run"]}),
+                         {"Entrypoint": ["run"], "WorkingDir": "/"})
 
     def test_never_remove_live_pid_or_unknown_container(self):
         token = self.request("--interactive", "--keep")
