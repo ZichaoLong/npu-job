@@ -19,7 +19,7 @@ function guaranteeText(job) {
     return [current, job.prefer_next ? '下轮首选' : ''].filter(Boolean).join(' · ') || '—';
 }
 const humanGiB = n => n == null ? '—' : (n/1073741824).toFixed(1)+' GiB';
-let latest=null, selected=null, loading=false, statusFailed=false;
+let latest=null, selected=null, loading=false, statusFailed=false, lastStatusRead=0;
 function renderJobs() {
     if (!latest) return;
     const q=latest.queue, filter=byId('state').value, term=byId('query').value.trim().toLowerCase();
@@ -108,7 +108,7 @@ function render(data) {
     const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
     set('allocated',(holders.size-reserved)+' / '+count);set('capacity','启动预留 '+reserved+' · 可调度 '+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
     set('running',active.length-starting.length);set('startingCount','另有 '+starting.length+' 份待节点接单');set('waiting',q.jobs.length-active.length);set('restoring','其中 '+q.jobs.filter(j=>j.state==='restore').length+' 份待补保障');
-    const hostFresh=h && data.at-h.at<=75;
+    const hostFresh=h && data.at>=h.at && data.at-h.at<=65;
     set('mem',hostFresh?humanGiB(h.memory.MemAvailable):'—');set('load',hostFresh?'CPU '+h.cpu_total+' 核 · 1m 负载 '+h.load_1m.toFixed(1):'主机采样待更新');
     set('hardwareTime',data.hardware_stale?'驱动采样不可用或过期':'驱动采样 '+asTime(h.at));
     const stats=new Map((!data.hardware_stale?h.devices:[]).map(d=>[d.id,d]));
@@ -130,7 +130,9 @@ async function refresh() {
     try {
         const response=await fetch('api/status',{cache:'no-store',signal:AbortSignal.timeout(6000)});
         if (!response.ok) throw new Error();
-        render(await response.json());
+        const data=await response.json();
+        lastStatusRead=performance.now();
+        render(data);
     } catch {
         statusFailed=true;
         document.dispatchEvent(new Event('hardware'));
@@ -155,5 +157,7 @@ if (byId('guide')) {
     window.addEventListener('DOMContentLoaded', refreshVisible);
     setInterval(refreshVisible,5000);
     document.addEventListener('visibilitychange',refreshVisible);
-    document.addEventListener('panelchange',refreshVisible);
+    document.addEventListener('panelchange',()=>{
+        if (!latest || statusFailed || performance.now()-lastStatusRead>=2500) refreshVisible();
+    });
 }

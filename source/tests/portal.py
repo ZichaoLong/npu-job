@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import fixture  # noqa: F401
+import status_data
 import telemetry as t
 from web import resources
 from web.pages import Fragment, Pages
@@ -134,6 +135,53 @@ class ResourceFeed(unittest.TestCase):
             self.assertEqual(resources.resource_snapshot(path, "Name")["display_name_label"], "Name")
             self.assertEqual(connect.call_count, 2)
 
+    def test_pending_does_not_mask_first_snapshot(self):
+        sock = MagicMock()
+        sock.getsockopt.return_value = struct.pack("3i", 1, 0, 0)
+        stream = sock.makefile.return_value.__enter__.return_value
+        stream.readline.side_effect = [
+            b'{"version":1,"pending":true}\n',
+            b'{"version":1,"at":50,"accounts":[]}\n',
+        ]
+        with (
+            patch.object(resources, "_cached", {}),
+            patch.object(Path, "lstat", return_value=Mock(st_uid=0, st_mode=stat.S_IFSOCK)),
+            patch.object(socket, "socket") as connect,
+            patch("time.monotonic", return_value=10) as clock,
+        ):
+            connect.return_value.__enter__.return_value = sock
+            read = lambda: resources.resource_snapshot("/run/example.sock")
+            self.assertTrue(read()["pending"])
+            clock.return_value = 10.1
+            self.assertTrue(read()["pending"])
+            clock.return_value = 10.2
+            self.assertEqual(read()["at"], 50)
+            clock.return_value = 11
+            self.assertEqual(read()["at"], 50)
+            self.assertEqual(connect.call_count, 2)
+
+    def test_optional_quality_and_quota_fields_are_restricted(self):
+        feed = dict(version=1, at=50, active_window_seconds=10,
+                    accounts=[dict(name="alice", quota_state="expired", scratch_warning=True,
+                                   partial=["io", "secret"], active=False),
+                              dict(name="bob", quota_state="secret", scratch_warning=1, partial="io")],
+                    partial=["cpu", "secret"], pending_sources=["net", "secret"],
+                    times=dict(devices=5, cpu=50, secret=42))
+        out = project(feed)
+        self.assertNotIn("secret", json.dumps(out))
+        self.assertEqual(out["pending_sources"], ["net"])
+        self.assertEqual(out["partial"], ["cpu"])
+        self.assertEqual(out["times"]["devices"], 5)
+        self.assertEqual(out["active_window_seconds"], 10)
+        a, b = out["accounts"]
+        self.assertEqual(a["partial"], ["io"])
+        self.assertEqual(a["quota_state"], "expired")
+        self.assertTrue(a["scratch_warning"])
+        self.assertFalse(a["active"])
+        self.assertNotIn("quota_state", b)
+        self.assertNotIn("scratch_warning", b)
+        self.assertNotIn("active_window_seconds", project(dict(feed, active_window_seconds=True)))
+
     def test_numeric_public_fields_only(self):
         account = dict(name="alice", active=True, devices=[0], pids=[3472], cpu=0.25, home="/home/alice")
         data = dict(
@@ -166,6 +214,30 @@ class ResourceFeed(unittest.TestCase):
 
 
 class Metrics(unittest.TestCase):
+    def test_hardware_reuse_rechecks_age_and_queue(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(status_data, "RUNTIME", Path(tmp)), \
+                patch("time.time", return_value=110) as clock:
+            root = Path(tmp)
+            hardware = root / "hardware.json"
+            queue = root / "queue.json"
+            hardware.write_text('{"at":100,"available":true}')
+            queue.write_text('{"at":105}')
+            a = status_data.read_status(local=True)
+            clock.return_value = 166
+            queue.write_text('{"at":167}')
+            b = status_data.read_status(local=True)
+            self.assertIs(a["hardware"], b["hardware"])
+            self.assertFalse(a["hardware_stale"] or a["queue_stale"])
+            self.assertTrue(b["hardware_stale"] and b["queue_stale"])
+            new = root / "new"
+            new.write_text('{"at":160,"available":true}')
+            new.replace(hardware)
+            self.assertFalse(status_data.read_status(local=True)["hardware_stale"])
+            hardware.write_text("{")
+            self.assertIsNone(status_data.read_status(local=True)["hardware"])
+            hardware.unlink()
+            self.assertTrue(status_data.read_status(local=True)["hardware_stale"])
+
     def test_time_windows_are_open_on_left_and_expire(self):
         rows = []
         for i in range(121):

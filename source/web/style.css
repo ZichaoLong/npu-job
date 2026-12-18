@@ -160,6 +160,12 @@ code{font-family:var(--mono)}
 .toolbar small{margin-left:auto}
 .toolbar input[type=search]{max-width:100%}
 .toolbar label{display:flex;align-items:center;gap:4px}
+#active-count{font-variant-numeric:tabular-nums;color:var(--muted)}
+#quota-notices{font-size:13px;min-width:0}
+#quota-notices summary{color:var(--warn);cursor:pointer}
+#quota-notices[open]{flex-basis:100%}
+#quota-list{display:grid;gap:5px;margin-top:8px;line-height:1.55;overflow-wrap:anywhere}
+#sample-time{line-height:1.65}
 #monitor .panel{margin-top:14px;padding:14px 18px}
 #readings{margin-top:0;font-variant-numeric:tabular-nums}
 #readings tr.chosen,#readings tbody tr:hover{background:var(--soft)}

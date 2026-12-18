@@ -40,10 +40,10 @@ NPU_TEST_RESOURCES=shared bash /release/qualification/live-role.sh
 
 ## 网页和采样
 
-在 `source/web/pages.py` 维护可选页、站点设置和静态片段的白名单。`portal.js` 提供导航和复制，`web.js` 负责作业和手册数据，`monitor.js` 绘制设备与可选的资源面板。`resources.py` 只读本地发布者提供的公开字段。部署契约见[管理员手册](manuals/admin.md)。
+在 `source/web/pages.py` 维护可选页、站点设置和静态片段的白名单。`portal.js` 提供导航和复制，`web.js` 负责作业和手册数据，`monitor.js` 绘制设备与可选的资源面板。`resources.py` 只读本地发布者提供的公开字段。`status_data.py` 在网页进程内按文件标识复用硬件数据，仍逐次读取队列并判断时效。部署契约见[管理员手册](manuals/admin.md)。
 
 用 Playwright CLI 打开待验收的任一栏目，在仓库根执行 `playwright-cli run-code --filename=tools/check-web-typography.js`，检查各栏目在桌面和窄屏下的页首、导航、字号、锚点和复制按钮。再用真实终端验证作业、镜像和设备归属，断开可选发布者验证队列仍能读取。切到后台或离开资源面板后，页面应停止询问发布者。
 
-在启用站点资源的网页执行 `playwright-cli run-code --filename=tools/check-web-resources.js`。脚本在临时标签页用合成账户检查可选显示名、搜索、排序和窄屏换行。另用站点接口核对可见范围，检查关闭显示名时响应中没有该字段。
+在启用站点资源的网页执行 `playwright-cli run-code --filename=tools/check-web-resources.js`。脚本在临时标签页用合成账户检查可选显示名、搜索、排序、窄屏换行、切页复用、全站配额提醒、冷启动和中断恢复。另用站点接口核对可见范围，检查关闭显示名时响应中没有该字段。
 
 `source/telemetry.py` 由现有硬件计时器调用。`source/tests/portal.py` 覆盖时间窗口、身份映射、采样源独立失败、静态扩展和公开字段投影。改变采样逻辑后，现场核对物理 ID、设备有负载和空闲两种状态，跨越一小时独立复算三个时间窗口，核查快照只含聚合数据。监控对调度没有写入权限。

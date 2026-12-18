@@ -12,7 +12,8 @@ from pathlib import Path
 FIELDS = (
     "cpu memory read write project soft hard deadline scratch limit nfs ext_rx ext_tx int_rx int_tx"
 ).split()
-SOURCES = "memory io net scratch nfs project".split()
+SOURCES = "cpu memory io net devices scratch nfs project".split()
+QUOTA_STATES = ("normal", "unlimited", "near", "soft", "expired", "hard", "unset", "unknown")
 _lock = threading.Lock()
 _cached = {}
 
@@ -29,6 +30,11 @@ def label(text):
     return text
 
 
+def sources(values):
+    """Allow only known source identifiers, without repeating publisher text."""
+    return [k for k in SOURCES if k in values] if isinstance(values, list) else []
+
+
 def project(data, display_name_label=None):
     """Allow only public columns, even when the publisher has extra fields."""
     if data == {"version": 1, "pending": True}:
@@ -43,6 +49,12 @@ def project(data, display_name_label=None):
             active=r.get("active") is True,
             devices=[number(d) for d in r["devices"]] if r.get("devices") is not None else None,
         )
+        if r.get("quota_state") in QUOTA_STATES:
+            row["quota_state"] = r["quota_state"]
+        if type(r.get("scratch_warning")) is bool:
+            row["scratch_warning"] = r["scratch_warning"]
+        if "partial" in r:
+            row["partial"] = sources(r["partial"])
         if display_name_label:
             # A missing or malformed optional name must not hide resource readings.
             value = r.get("display_name")
@@ -56,7 +68,9 @@ def project(data, display_name_label=None):
         accounts=rows,
         nic=[number(n) for n in data.get("nic", [])[:2]],
         times={k: number(data.get("times", {}).get(k)) for k in SOURCES},
-        stale=[k for k in SOURCES if k in data.get("stale", [])],
+        stale=sources(data.get("stale")),
+        partial=sources(data.get("partial")),
+        pending_sources=sources(data.get("pending_sources")),
         volumes=[
             dict(name=label(v["name"]), free=number(v["free"]), total=number(v["total"]))
             for v in data.get("volumes", [])
@@ -64,6 +78,9 @@ def project(data, display_name_label=None):
     )
     if display_name_label:
         result["display_name_label"] = display_name_label
+    window = data.get("active_window_seconds")
+    if type(window) is int and 0 <= window <= 3600:
+        result["active_window_seconds"] = window
     return result
 
 
@@ -73,11 +90,11 @@ def resource_snapshot(path, display_name_label=None):
     with _lock:
         key = (path, display_name_label)
         cache = _cached.get(key)
-        if cache and time.monotonic() - cache[0] < 1:
+        if cache and time.monotonic() < cache[0]:
             if cache[1] is None:
                 raise ValueError("temporarily unavailable")
             return cache[1]
-        _cached[key] = (time.monotonic(), None)
+        _cached[key] = (time.monotonic() + 1, None)
         info = Path(path).lstat()
         if info.st_uid != 0 or not stat.S_ISSOCK(info.st_mode):
             raise ValueError("invalid resource source")
@@ -92,5 +109,6 @@ def resource_snapshot(path, display_name_label=None):
         if not line.endswith(b"\n"):
             raise ValueError("invalid resource frame")
         result = project(json.loads(line), display_name_label)
-        _cached[key] = (time.monotonic(), result)
+        # A pending response should not delay a newly arrived first sample.
+        _cached[key] = (time.monotonic() + (0.15 if result.get("pending") else 1), result)
         return result

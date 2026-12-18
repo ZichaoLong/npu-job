@@ -20,7 +20,8 @@
     resources,
     pending = false,
     unavailable = false;
-  let timer;
+  const refreshMs = 2500;
+  let timer, nextLoad = 0, received = 0;
   const searches = new Map();
   const accounts = () => !['jobs-view', 'npu'].includes(panel);
 
@@ -175,14 +176,16 @@
       return;
     }
     const duration = byId('interval').value;
-    const stale = statusFailed || latest.hardware_stale;
+    const age = Math.max(0, performance.now() - lastStatusRead) / 1000;
+    const stale = statusFailed || latest.hardware_stale || latest.at - h.at + age > 65;
     const owners = new Map();
     for (const j of q.jobs) for (const id of ids(j.mask)) owners.set(id, j.user + ' · #' + j.key);
     const sources = ['smi', 'dcmi'].map((src) => h.last?.[src]).filter(Boolean);
     const durationSoFar = Math.min(3600, ...Object.values(h.first || {}).map((t) => Math.max(0, h.at - t)));
+    const queueStale = latest.queue_stale || latest.at - q.at + age > 8;
     const note =
       (statusFailed ? '连接中断，显示上次快照　' : '') +
-      (latest.queue_stale ? '队列已过期　' : '') +
+      (queueStale ? '队列已过期　' : '') +
       (stale ? '设备数据缺失或过期　' : '') +
       (h.errors?.includes('dcmi') ? 'DCMI 已过期　' : '') +
       '驱动 ' +
@@ -191,7 +194,7 @@
       time(h.last?.dcmi) +
       (sources.length ? ' · 已积累 ' + pretty(durationSoFar) : '');
     set('sample-time', note);
-    byId('sample-time').classList.toggle('warning', !!(stale || h.errors?.length || latest.queue_stale));
+    byId('sample-time').classList.toggle('warning', !!(stale || h.errors?.length || queueStale));
     const data = [];
     for (const d of h.devices) {
       const owner = owners.get(d.id) || (q.offline.includes(d.id) ? '维护' : '未分配');
@@ -245,6 +248,51 @@
     );
   }
 
+  function quotaInfo(v, at) {
+    // Older publishers only send limits and deadlines. Prefer the sampled state.
+    const when = v.deadline;
+    let state = v.quota_state;
+    if (!state) {
+      if (v.project == null || v.hard == null) state = 'unknown';
+      else if (v.hard === 0 && v.soft === 0) state = 'unlimited';
+      else if (v.hard && v.project >= v.hard) state = 'hard';
+      else if (v.soft && v.project >= v.soft) state = when && when <= at ? 'expired' : 'soft';
+      else state = v.soft && v.project >= v.soft * 0.9 ? 'near' : 'normal';
+    }
+    const labels = { normal: '正常', unlimited: '无限额', near: '接近软限', soft: '已达软限',
+      expired: '宽限已逾期', hard: '已达硬限', unset: '限额未设置', unknown: '未知' };
+    let text = labels[state];
+    if (state === 'expired' && when && when <= at) text = '已逾期 ' + pretty(at - when);
+    if (state === 'soft' && when > at) text = '余 ' + pretty(when - at);
+    const scratch = v.scratch_warning ?? (v.limit > 0 && v.scratch >= v.limit * 0.9);
+    const warning = !['normal', 'unlimited', 'unknown'].includes(state) || v.quota_state === 'unknown';
+    return { text, warning, scratch, category: labels[state] };
+  }
+
+  function showNotices(rows, info, windowSeconds) {
+    const active = rows.filter(v => v.active).length;
+    set('active-count', rows.length ? active + '/' + rows.length : '');
+    byId('filter-active').title = windowSeconds
+      ? '当前或最近 ' + windowSeconds + ' 秒有资源使用。配额提醒单独统计。' : '';
+    const groups = new Map();
+    function add(label, name) {
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(name);
+    }
+    let count = 0;
+    for (const v of rows) {
+      const q = info.get(v);
+      if (q.warning) add(q.category, v.name);
+      if (q.scratch) add('临时空间接近或达到上限', v.name);
+      if (q.warning || q.scratch) count++;
+    }
+    byId('quota-notices').hidden = !count;
+    set('quota-summary', '全站配额提醒 · ' + count + ' 户');
+    byId('quota-list').replaceChildren(
+      ...Array.from(groups, ([label, names]) => textNode('p', label + '　' + names.join('、'))),
+    );
+  }
+
   function accountRows(term) {
     const r = resources;
     const label = r?.display_name_label;
@@ -256,9 +304,12 @@
       if (order === 0) desc = false;
       nameColumn = separate;
     }
-    const old = unavailable || (r && r.expired);
+    const old = unavailable || r?.expired || (r && performance.now() - received > 10000);
     const bad = r?.stale || [];
+    const partial = r?.partial || [];
     const title = {
+      cpu: 'CPU',
+      devices: 'NPU',
       memory: '内存',
       io: 'I/O',
       net: 'TCP',
@@ -268,22 +319,30 @@
     };
     const stamps =
       panel === 'accounts'
-        ? ['memory', 'io', 'net']
+        ? ['cpu', 'memory', 'io', 'net', 'devices']
         : panel === 'storage'
           ? ['project', 'scratch', 'nfs']
           : ['net'];
-    const issues = bad.filter((k) => stamps.includes(k));
+    const issues = stamps.filter(k => bad.includes(k) || partial.includes(k) || r?.pending_sources?.includes(k) ||
+      r?.accounts.some(v => v.partial?.includes(k)));
+    const stamp = k => {
+      const at = r.times[k];
+      if (!at) return title[k] + (bad.includes(k) && !r.pending_sources?.includes(k) ? ' 未知' : ' 待采样');
+      return title[k] + ' ' + time(at) + (bad.includes(k) ? ' 旧' : issues.includes(k) ? ' 部分' : '');
+    };
     set(
       'sample-time',
-      (old ? '采样暂不可用或已过期 · ' : '') +
-        (r?.at
-          ? '快照 ' + time(r.at) + '　' + stamps.map((k) => title[k] + ' ' + time(r.times[k])).join(' · ')
-          : '首次采样中') +
-        (issues.length ? '　' + issues.map((k) => title[k]).join('、') + ' 数据不完整' : ''),
+      (old ? (r ? '暂时显示上次快照 · ' : '采样暂不可用，正在重试') : '') +
+        (r?.at ? '快照 ' + time(r.at) + '　' + stamps.filter(k =>
+          (k !== 'cpu' || issues.includes(k)) && (k !== 'devices' || r.times[k] || issues.includes(k))
+        ).map(stamp).join(' · ') : old ? '' : '首次采样中'),
     );
     byId('sample-time').classList.toggle('warning', !!(old || issues.length));
     const data = [],
       active = byId('active-only').checked;
+    const rows = r?.accounts || [];
+    const quotas = new Map(rows.map(v => [v, quotaInfo(v, r.times.project || r.at)]));
+    showNotices(rows, quotas, r?.active_window_seconds);
     let labels = [];
     if (panel === 'accounts') labels = ['账户', 'CPU 核', '内存 GiB', 'NPU 设备', '读', '写', '网收', '网发'];
     if (panel === 'storage')
@@ -301,12 +360,18 @@
     if (panel === 'network')
       labels = ['账户', '公网接收', '公网发送', '内网接收', '内网发送', '总接收', '总发送'];
     if (nameColumn) labels.splice(1, 0, label);
-    for (const v of r?.accounts || []) {
+    for (const v of rows) {
       const display = label ? v.display_name : null;
       if (active && !v.active) continue;
       if (!v.name.toLowerCase().includes(term) && !display?.toLowerCase().includes(term)) continue;
       const rx = sum(v.ext_rx, v.int_rx),
         tx = sum(v.ext_tx, v.int_tx);
+      const mark = (k, text) => {
+        if (text === '?' || text === '—') return text;
+        const prefix = bad.includes(k) ? '~' : '';
+        const suffix = partial.includes(k) || v.partial?.includes(k) ? '*' : '';
+        return prefix + text + suffix;
+      };
       let key,
         view,
         warn = [];
@@ -314,10 +379,10 @@
         key = [v.name, v.cpu, v.memory, v.devices?.length, v.read, v.write, rx, tx];
         view = [
           v.name,
-          fmt(v.cpu),
-          fmt(v.memory),
-          v.devices?.join(', ') || (v.devices ? '—' : '?'),
-          ...key.slice(4).map((n) => fmt(n, 2)),
+          mark('cpu', fmt(v.cpu)),
+          mark('memory', fmt(v.memory)),
+          mark('devices', v.devices?.join(', ') || (v.devices && !bad.includes('devices') ? '—' : '?')),
+          ...key.slice(4).map((n, i) => mark(i < 2 ? 'io' : 'net', fmt(n, 2))),
         ];
         if (label) {
           const caption = textNode(nameColumn ? 'span' : 'small', display ?? '—');
@@ -333,35 +398,26 @@
           }
         }
       } else if (panel === 'storage') {
-        const unlimited = v.hard === 0 && v.soft === 0;
+        const quota = quotas.get(v);
         const remain = v.limit != null && v.scratch != null ? Math.max(0, v.limit - v.scratch) : null;
         const when = v.deadline;
-        let grace = unlimited ? '无限额' : v.hard == null ? '待采样' : '正常';
-        if (v.hard && v.project >= v.hard) grace = '已达硬限';
-        else if (v.soft && v.project > v.soft)
-          grace = !when
-            ? '已超软限'
-            : when <= r.at
-              ? '已逾期 ' + pretty(r.at - when)
-              : '余 ' + pretty(when - r.at);
-        else if (v.soft && v.project >= v.soft * 0.9) grace = '接近软限';
-        if (!unlimited && grace !== '正常') warn.push(4);
-        if (v.limit && v.scratch >= v.limit * 0.9) warn.push(5, 7);
+        if (quota.warning) warn.push(4);
+        if (quota.scratch) warn.push(5, 7);
         key = [v.name, v.project, v.soft, v.hard, when || null, v.scratch, v.limit, remain, v.nfs];
         view = [
           v.name,
-          fmt(v.project),
-          fmt(v.soft || null, 0),
-          fmt(v.hard || null, 0),
-          grace,
-          fmt(v.scratch, 2),
-          fmt(v.limit, 0),
-          fmt(remain, 2),
-          fmt(v.nfs),
+          mark('project', fmt(v.project)),
+          mark('project', fmt(v.soft || null, 0)),
+          mark('project', fmt(v.hard || null, 0)),
+          mark('project', quota.text),
+          mark('scratch', fmt(v.scratch, 2)),
+          mark('scratch', fmt(v.limit, 0)),
+          mark('scratch', fmt(remain, 2)),
+          mark('nfs', fmt(v.nfs)),
         ];
       } else {
         key = [v.name, v.ext_rx, v.ext_tx, v.int_rx, v.int_tx, rx, tx];
-        view = [v.name, ...key.slice(1).map((n) => fmt(n, 2))];
+        view = [v.name, ...key.slice(1).map((n) => mark('net', fmt(n, 2)))];
       }
       data.push({ key, view, warn });
     }
@@ -383,18 +439,22 @@
     if (panel === 'network') {
       ['公网接收', '公网发送', '内网接收', '内网发送'].forEach((label, i) => {
         const speeds = r?.accounts.map((v) => v[['ext_rx', 'ext_tx', 'int_rx', 'int_tx'][i]]);
-        metric('账户合计 · ' + label, fmt(speeds?.length ? speeds.reduce(sum, 0) : null, 2) + ' MB/s');
+        const total = fmt(speeds?.length ? speeds.reduce(sum, 0) : null, 2);
+        const marked = (bad.includes('net') ? '~' : '') + total + (partial.includes('net') ? '*' : '');
+        metric('账户合计 · ' + label, total === '—' ? total : marked + ' MB/s');
       });
       metric('整机网卡 · 收 / 发', fmt(r?.nic?.[0], 2) + ' / ' + fmt(r?.nic?.[1], 2) + ' MB/s');
     }
     showRows(labels, data);
     set(
       'notes',
-      panel === 'accounts'
+      (active && r?.active_window_seconds ? '显示当前或最近 ' + r.active_window_seconds + ' 秒有资源使用的账户。' : '') +
+      (issues.length ? '~ 为上次读数，* 为部分统计，缺失值不计作零。' : '') +
+      (panel === 'accounts'
         ? 'CPU 按逻辑核，内存按 PSS，读写与网络按 MB/s。点列名排序。'
         : panel === 'network'
           ? '单位 MB/s。账户统计为可归属的 TCP 流量估计，短连接和其他协议可能未计入。整机网卡包含其他流量。'
-          : '单位 GiB。临时剩余按个人额度计算，实际可用量还受共享临时盘剩余空间限制。NFS 读取已有快照。',
+          : '单位 GiB。临时剩余按个人额度计算，实际可用量还受共享临时盘剩余空间限制。NFS 读取已有快照。'),
     );
   }
 
@@ -410,28 +470,32 @@
     else accountRows(term);
   }
   async function load() {
-    if (pending || !accounts() || document.hidden) return;
     clearTimeout(timer);
+    if (pending || !accounts() || document.hidden) return;
+    const remaining = nextLoad - performance.now();
+    if (remaining > 0) {
+      timer = setTimeout(load, Math.ceil(remaining));
+      return;
+    }
     pending = true;
-    let delay = 4000;
+    let delay = refreshMs;
     try {
       const res = await fetch('/api/resources', { cache: 'no-store', signal: AbortSignal.timeout(3500) });
       if (res.status === 202) {
-        if (resources) {
-          unavailable = true;
-          render();
-        }
-        delay = 1000;
-        return;
+        unavailable = !!resources;
+        delay = 350;
+      } else {
+        if (!res.ok) throw Error();
+        resources = await res.json();
+        received = performance.now();
+        unavailable = false;
       }
-      if (!res.ok) throw Error();
-      resources = await res.json();
-      unavailable = false;
     } catch {
       unavailable = true;
     } finally {
       pending = false;
-      timer = setTimeout(load, delay);
+      nextLoad = performance.now() + delay;
+      if (accounts() && !document.hidden) timer = setTimeout(load, delay);
     }
     if (accounts()) render();
   }
@@ -452,6 +516,7 @@
     byId('monitor').hidden = panel === 'jobs-view';
     byId('interval').hidden = panel !== 'npu';
     byId('filter-active').hidden = !accounts();
+    byId('quota-notices').hidden = true;
     byId('capacities').hidden = !accounts();
     trend.hidden = true;
     render();
@@ -464,7 +529,10 @@
   document.addEventListener('hardware', () => {
     if (panel === 'npu') render();
   });
-  document.addEventListener('visibilitychange', load);
+  document.addEventListener('visibilitychange', () => {
+    if (accounts() && !document.hidden) render();
+    load();
+  });
   compact.addEventListener('change', () => {
     if (panel === 'accounts') render();
   });

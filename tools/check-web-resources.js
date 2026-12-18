@@ -4,15 +4,23 @@ async page => {
     const tab = await page.context().newPage();
     const check = (ok, message) => { if (!ok) throw Error(message); };
     const accounts = [
-        {name:'alice', display_name:'研发组', cpu:1, active:true},
-        {name:'bob', display_name:'Team22', cpu:3},
-        {name:'carol', cpu:0},
+        {name:'alice', display_name:'研发组', cpu:1, active:true, read:2, partial:['io']},
+        {name:'bob', display_name:'Team22', cpu:3, quota_state:'expired', scratch_warning:true},
+        {name:'carol', cpu:0, quota_state:'near'},
         {name:'long-account-name', display_name:'<b>Label</b>' + '测'.repeat(48), cpu:2}
     ];
-    let enabled = true;
+    let enabled = true, count = 0, mode = 'pending';
     try {
         await tab.route('**/api/resources', route => {
-            const feed = {at:Date.now()/1000, times:{}, accounts};
+            count++;
+            if (mode === 'pending') {
+                mode = 'ok';
+                return route.fulfill({status:202, json:{pending:true}});
+            }
+            if (mode === 'down') return route.fulfill({status:503, json:{error:'unavailable'}});
+            const at = Date.now()/1000;
+            const feed = {at, times:{cpu:at, memory:at, io:at, devices:at-80}, accounts,
+                stale:['devices','net'], pending_sources:['net'], active_window_seconds:10};
             if (enabled) feed.display_name_label = '团队';
             else feed.accounts = accounts.map(({name,cpu}) => ({name,cpu}));
             return route.fulfill({json:feed});
@@ -21,6 +29,20 @@ async page => {
         await tab.goto(url);
         const find = tab.locator('#find'), rows = tab.locator('#readings tbody tr');
         await tab.locator('.display-name').first().waitFor();
+        check(count === 2, 'Pending recovery');
+        const stamp = tab.locator('#sample-time');
+        check((await stamp.innerText()).includes('TCP 待采样') && (await stamp.innerText()).includes('旧'), 'Source age');
+        check((await rows.first().innerText()).includes('2.00*'), 'Partial I/O');
+        check((await tab.locator('#filter-active').getAttribute('title')).includes('10 秒'), 'Activity window');
+        check(await tab.locator('#active-count').innerText() === '1/4', 'Active count');
+        await tab.locator('#active-only').check();
+        await tab.locator('#quota-summary').click();
+        check(await rows.count() === 1 && (await rows.first().innerText()).includes('alice'), 'Activity independent of quota');
+        const notice = await tab.locator('#quota-list').innerText();
+        check((await tab.locator('#quota-summary').innerText()).includes('2 户') &&
+            notice.includes('bob') && notice.includes('carol') && notice.includes('逾期') &&
+            notice.includes('临时空间'), 'Unfiltered, deduplicated quota warnings');
+        await tab.locator('#active-only').uncheck();
         check(await tab.locator('.display-name b').count() === 0, 'Markup in a display name');
         check(await rows.filter({hasText:'carol'}).locator('.display-name').innerText() === '—', 'Missing text');
         for (const id of ['accounts','storage','network']) {
@@ -32,6 +54,7 @@ async page => {
             }
             await find.fill('');
         }
+        check(count === 2, 'Unnecessary request on panel switch');
         await tab.locator('#panels a[href="#accounts"]').click();
         await tab.getByRole('button',{name:'团队'}).click();
         check(await rows.last().locator('.display-name').innerText() === '—', 'Missing name in sort');
@@ -52,13 +75,18 @@ async page => {
             });
             check(valid, 'Layout or sort at ' + width + 'px');
         }
+        mode = 'down';
+        await tab.waitForFunction(() => document.getElementById('sample-time').textContent.includes('上次快照'));
+        check(await rows.count() === 4, 'Last good frame on failure');
+        mode = 'ok';
+        await tab.waitForFunction(() => !document.getElementById('sample-time').textContent.includes('上次快照'));
         enabled = false;
         await tab.reload();
         await rows.filter({hasText:'alice'}).waitFor();
         check(await tab.locator('.display-name').count() === 0, 'Unexpected column');
         await find.fill('team22');
         check(await rows.innerText() === '暂无匹配的记录', 'Disabled display name');
-        return {widths, panels:3, disabled:true};
+        return {widths, panels:3, disabled:true, pending:true, reused:true, notices:true, recovered:true};
     } finally {
         await tab.close();
     }

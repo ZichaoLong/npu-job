@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = resource_snapshot(PAGES.metrics, PAGES.display_name_label)
                 if not payload.get("pending"):
-                    payload = dict(payload, expired=not 0 <= time.time() - payload["at"] <= 15)
+                    payload = dict(payload, expired=not 0 <= time.time() - payload["at"] <= 10)
                 self.respond(
                     202 if payload.get("pending") else 200,
                     "application/json",

@@ -79,7 +79,11 @@
       <option value="now">最近一次采样</option>
     </select>
     <input id="find" type="search" placeholder="查找账户" aria-label="查找账户" />
-    <label id="filter-active"><input type="checkbox" id="active-only" /> 只看活跃</label>
+    <label id="filter-active"><input type="checkbox" id="active-only" /> 只看活跃 <span id="active-count"></span></label>
+    <details id="quota-notices" hidden>
+      <summary id="quota-summary"></summary>
+      <div id="quota-list"></div>
+    </details>
     <small id="sample-time" role="status"></small>
   </div>
   <div id="capacities"></div>
