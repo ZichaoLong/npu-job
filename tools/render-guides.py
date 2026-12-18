@@ -39,24 +39,33 @@ def manual():
     return re.sub(r"\{\{(\w+)\}\}", lambda m: str(values[m[1]]), expand_examples(template))
 
 
-def overview_page():
-    page = (ROOT / "source/web/index.html").read_text()
+def guide_page():
+    page = (ROOT / "source/web/guide.html").read_text()
     rows = "\n".join(f"          <dt><code>{escape(name)}</code></dt><dd>{escape(description)}</dd>"
                      for name, description in QOS_DESCRIPTIONS.items())
     page, count = re.subn(r'(?<=<dl class="guide-choices">)\n.*?(?=\n        </dl>)',
                           lambda _: "\n" + rows, page, flags=re.S)
     if count != 1:
         raise ValueError("expected one QoS list on the dashboard")
-    section = manual().split("## 使用 Podman 镜像\n", 1)[1].split("\n## ", 1)[0]
-    html = MarkdownIt("commonmark", {"html": False}).enable("table").render(section)
-    start, detail = html.split("<table>", 1)
-    article = ('<article id="guide-image"><h2>使用 Podman 镜像</h2>\n' + start +
-               '<details><summary>进入、重排与保存</summary><div class="scroll"><table>' +
-               detail.replace("</table>", "</table></div>") + '</details></article>')
-    page,count = re.subn(r'<article id="guide-image">.*?</article>', lambda _: article, page, flags=re.S)
-    if count != 1:
-        raise ValueError("expected one container section")
     return page
+
+
+def images_page():
+    text = expand_examples((ROOT / "manuals/images.md.in").read_text())
+    sections = re.split(r"^## (.+)$", text.replace("](user.md)", "](/guide.html)"), flags=re.M)
+    doc = MarkdownIt("commonmark", {"html": False}).enable("table")
+    if len(sections) != 13:
+        raise ValueError("update the stable anchors for image manual sections")
+    intro = doc.render(sections[0].split("\n", 1)[1])
+    nav, body = [], []
+    for key, title, section in zip(("run","mount","connect","save","resume","export"),
+                                   sections[1::2], sections[2::2]):
+        nav.append(f'<a href="#{key}">{escape(title)}</a>')
+        body.append(f'<article id="{key}"><h2>{escape(title)}</h2>{doc.render(section)}</article>')
+    return f"""<h1>镜像手册</h1>
+<div class="guide rules"><aside aria-label="手册目录">{''.join(nav)}</aside>
+<div><div class="intro">{intro}</div>{''.join(body)}</div></div>
+"""
 
 
 def rules_page():
@@ -78,13 +87,8 @@ def rules_page():
                 token.attrSet("class", "numeric")
         html = doc.renderer.render(tokens, doc.options, env)
         body.append(f'<article id="{anchor}"><h2>{escape(title)}</h2>{html}</article>')
-    return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>规则与示例 · NPU 作业</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
-<body><header><div class="top"><a class="brand" href="./#overview">NPU 作业</a><nav aria-label="页面">
-<a href="./#overview">集群概览</a><a href="./#guide">作业手册</a><a href="rules.html" aria-current="page">规则与示例</a>
-</nav></div></header><main><h1>规则与示例</h1><div class="guide rules"><aside aria-label="目录">
-{''.join(menu)}</aside><div>{''.join(body)}</div></div></main></body></html>
+    return f"""<h1>NPU 作业调度规则与示例</h1><div class="guide rules"><aside aria-label="目录">
+{''.join(menu)}</aside><div>{''.join(body)}</div></div>
 """
 
 
@@ -94,8 +98,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if QOS_DESCRIPTIONS.keys() != QOS.keys():
         raise SystemExit("document every selectable QoS in source/guide.py")
-    for name, result in (("manuals/user.md", manual()), ("source/web/index.html", overview_page()),
-                         ("source/web/rules.html", rules_page())):
+    for name, result in (("manuals/user.md", manual()), ("source/web/guide.html", guide_page()),
+                         ("manuals/npu-job-images.md", expand_examples((ROOT / "manuals/images.md.in").read_text())),
+                         ("source/web/images.html", images_page()), ("source/web/rules.html", rules_page())):
         path = ROOT / name
         if args.check:
             if path.read_text() != result:

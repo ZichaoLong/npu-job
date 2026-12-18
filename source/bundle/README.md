@@ -24,17 +24,17 @@ npu-job queue
 
 同一台计算服务器即可提交和查看作业。需要独立前端时，使用 `profiles/login.json` 配置同一集群和设备数，`control_ssh` 填用户能解析并认证的后端 SSH 别名，`snapshot_url` 填可达的后端网页地址。前端按本人身份转发命令，作业目录应在后端的同一路径可访问。上游快照与前端网页应使用不同端点。填写前端 profile 后，使用相同的 preflight、install、verify 流程。多计算节点的架构和验证条件见 `manuals/multinode.md`。
 
-网页默认监听 `127.0.0.1:8788`。从工作站运行以下命令，打开 `http://127.0.0.1:8788/#guide`。
+网页默认监听 `127.0.0.1:8788`。从工作站运行以下命令，打开 `http://127.0.0.1:8788/guide.html`。
 
 ```text
 ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 <user>@<ip>
 ```
 
-`/api/queue` 与 `/api/status` 提供公开快照。安装后可通过 `./npu-job-site configure-web --bind 127.0.0.1 --port 8788` 更改监听。使用域名时由站点反向代理配置 TLS、认证和可见范围。`host/login/npu-job-notice.sh` 可供 SSH 和编辑器终端共用。
+`/api/queue` 与 `/api/status` 提供公开快照。打开 `/index.html` 可查看作业和 NPU 详情。开启镜像作业的站点另有 `/images.html`。内置调度说明在 `/rules.html`。安装后可通过 `./npu-job-site configure-web --bind 127.0.0.1 --port 8788` 更改监听。使用域名时由站点反向代理配置 TLS、认证和可见范围。`host/login/npu-job-notice.sh` 可供 SSH 和编辑器终端共用。
 
 ## 核验、回退与卸载
 
-`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。从 2.0.0 或 2.1.0 升级，两种角色均可在排空后使用 `update-policy` 和 `update-policy --revert`。可选镜像运行时、按账户回收和额外网页见 `manuals/admin.md`。两端都需核对版本与集群配置。
+`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。从 2.0.0 或 2.1.0 升级，两种角色均可在排空后使用 `update-policy` 和 `update-policy --revert`。从 2.1.1 更新时，标准安装仅需重启网页服务，安装器会自动处理。可选镜像运行时、按账户回收、站点标题、额外网页和资源看板见 `manuals/admin.md`。两端都需核对版本与集群配置。
 
 完整退役时先排空等待、运行和恢复队列。在已装发行目录执行以下命令。
 

@@ -9,7 +9,7 @@ from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
 RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"
@@ -65,12 +65,13 @@ def objects(src, data, manual):
         copy(LIB+"/"+name+".py",name+".py",0o755 if name in ("admin","node") else 0o644)
     for name in ("__init__.py", "cann.py"):
         copy(LIB + "/adapters/" + name, "adapters/" + name)
-    for name in ("index.html","rules.html","web.js","style.css","server.py","pages.py"):
+    for name in ("index.html","rules.html","web.js","style.css","server.py","pages.py", "resources.py", "portal.js", "monitor.js", "guide.html", "images.html"):
         copy(LIB+"/web/"+name,"web/"+name)
     copy(LIB+"/interactive.bash","interactive.bash")
     copy("/usr/local/bin/npu-job","packaging/npu-job",0o755)
     copy("/etc/bash_completion.d/npu-job","packaging/npu-job-completion")
     file("/usr/local/share/npu-job.md",manual.read_bytes())
+    file("/usr/local/share/npu-job-images.md", (manual.parent/"npu-job-images.md").read_bytes().replace(b"](user.md)",b"](npu-job.md)"))
     file("/etc/npu-job/site.json",(json.dumps(data["site"],ensure_ascii=False,indent=2)+"\n").encode())
     copy(UNIT_DIR+"/npu-job-web.service","packaging/npu-job-web.service")
     if data["role"]=="login":

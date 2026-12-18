@@ -19,18 +19,7 @@ function guaranteeText(job) {
     return [current, job.prefer_next ? '下轮首选' : ''].filter(Boolean).join(' · ') || '—';
 }
 const humanGiB = n => n == null ? '—' : (n/1073741824).toFixed(1)+' GiB';
-let latest=null, selected=null, loading=false;
-function page() {
-    const guide=location.hash.startsWith('#guide');
-    byId('overview').hidden=guide; byId('guide').hidden=!guide;
-    for (const id of ['overview','guide']) {
-        const link=byId('tab-'+id);
-        if ((id==='guide')===guide) link.setAttribute('aria-current','page');
-        else link.removeAttribute('aria-current');
-    }
-    document.title='NPU 作业 · '+(guide?'作业手册':'集群概览');
-    if (guide && location.hash!=='#guide') document.getElementById(location.hash.slice(1))?.scrollIntoView();
-}
+let latest=null, selected=null, loading=false, statusFailed=false;
 function renderJobs() {
     if (!latest) return;
     const q=latest.queue, filter=byId('state').value, term=byId('query').value.trim().toLowerCase();
@@ -109,11 +98,11 @@ function renderGuide(rules, webPort) {
     });
 }
 function render(data) {
-    const previous = latest;
+    statusFailed=false;
     latest=data;
     const q=data.queue,h=data.hardware,count=q.device_count,active=q.jobs.filter(j=>j.mask),holders=new Map();
     active.forEach(j=>ids(j.mask).forEach(i=>holders.set(i,j)));
-    set('cluster',q.cluster||'Slurm');set('node',q.node||'—');set('stamp','队列 '+asTime(q.at));
+    set('node',q.node ? '节点 · '+q.node : '');set('stamp','队列 '+asTime(q.at));
     set('health',data.queue_stale?'快照已过期':q.frozen?'分配已暂停':'调度在线');
     byId('health').classList.toggle('warn',data.queue_stale||q.frozen);
     const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
@@ -132,10 +121,8 @@ function render(data) {
             textNode('small','Core '+(s?.core!=null?s.core+'%':'—')+' · 进程 '+(s?.processes??'—')));
         cells.append(card);
     }
-    if (!previous || previous.web_port !== data.web_port || JSON.stringify(previous.queue.rules) !== JSON.stringify(q.rules)) {
-        renderGuide(q.rules, data.web_port);
-    }
     set('version','站点策略 '+q.version);renderJobs();
+    document.dispatchEvent(new Event("hardware"));
 }
 async function refresh() {
     if (loading) return;
@@ -145,12 +132,28 @@ async function refresh() {
         if (!response.ok) throw new Error();
         render(await response.json());
     } catch {
+        statusFailed=true;
+        document.dispatchEvent(new Event('hardware'));
         set('health','状态服务不可用');byId('health').classList.add('warn');
         set('hardwareTime','采样连接中断');if(!latest) set('empty','暂时无法读取队列');
     } finally { loading=false; }
 }
-byId('query').addEventListener('input',renderJobs);byId('state').addEventListener('change',renderJobs);
-byId('close').addEventListener('click',()=>{selected=null;renderDetail();});
-window.addEventListener('hashchange',page);page();refresh();
-setInterval(()=>{if(!document.hidden) refresh();},5000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden) refresh();});
+if (byId('guide')) {
+    fetch('/api/guide').then(r=>r.json()).then(data=>{
+        renderGuide(data.rules, data.port);
+        if (location.hash && performance.getEntriesByType('navigation')[0]?.type !== 'back_forward')
+            document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    }).catch(()=>{byId('score').textContent='当前无法取得站点规则，请运行 npu-job policy';});
+} else {
+    byId('query').addEventListener('input',renderJobs);
+    byId('state').addEventListener('change',renderJobs);
+    byId('close').addEventListener('click',()=>{selected=null;renderDetail();});
+    function refreshVisible() {
+        if (!document.hidden && (location.hash==='#npu' || !byId('jobs-panel').hidden)) refresh();
+    }
+    // monitor.js sets the active panel before the first network request.
+    window.addEventListener('DOMContentLoaded', refreshVisible);
+    setInterval(refreshVisible,5000);
+    document.addEventListener('visibilitychange',refreshVisible);
+    document.addEventListener('panelchange',refreshVisible);
+}

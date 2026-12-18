@@ -1,0 +1,193 @@
+"""Portal navigation, feed projection and bounded hardware time series."""
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+import fixture  # noqa: F401
+import telemetry as t
+from web.pages import Pages, Fragment
+from web.resources import project
+
+
+class Navigation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.web = self.root / "web.d"
+        self.web.mkdir()
+        (self.web / "page.json").write_text(
+            json.dumps(dict(path="/more/", directory=tmp.name, title="More", position=3))
+        )
+        (self.root / "index.html").write_text("<p>Extra</p>")
+
+    def options(self, **config):
+        (self.root / "portal.json").write_text(json.dumps(config))
+        return Pages(self.web, Path.read_text)
+
+    def test_minimal_portal_and_image_switch(self):
+        pages = Pages(self.web, Path.read_text)
+        self.assertEqual(list(dict(pages.tabs())), ["/index.html", "/guide.html", "/more/", "/rules.html"])
+        self.assertIsNone(pages.metrics)
+        (self.root / "containers.json").write_text("{}")
+        pages = Pages(self.web, Path.read_text)
+        self.assertIn("/images.html", dict(pages.tabs()))
+        self.assertNotIn("/images.html", dict(self.options(images=False).tabs()))
+
+    def test_escaped_title_and_placement(self):
+        p = self.options(images=True, title="A < B", resources="/run/example.sock")
+        self.assertEqual(p.metrics, "/run/example.sock")
+        self.assertEqual(
+            list(dict(p.tabs())), ["/index.html", "/guide.html", "/images.html", "/more/", "/rules.html"]
+        )
+        html = p.page("/more/")
+        self.assertEqual(html.count('aria-current="page"'), 1)
+        self.assertIn('href="/more/" aria-current=', html)
+        self.assertIn("A &lt; B", html)
+        self.assertNotIn("monitor.js", html)
+        self.assertNotIn('href="#guide"', html)
+
+    def test_invalid_settings_are_isolated(self):
+        for config in [
+            dict(resources="../run/a.sock"),
+            dict(title=""),
+            dict(images=1),
+            dict(links=["*.example.org"]),
+            dict(extra=1),
+        ]:
+            with contextlib.redirect_stderr(io.StringIO()):
+                p = self.options(**config)
+            self.assertIsNone(p.metrics)
+            self.assertFalse(p.images)
+            self.assertIn("/more/", dict(p.tabs()))
+
+    def test_external_links_are_opt_in(self):
+        link = '<a href="https://docs.example.org/download/v1.0">docs</a>'
+        (self.root / "index.html").write_text(link)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotIn("/more/", self.options().entries)
+        p = self.options(links=["docs.example.org"])
+        self.assertIn('rel="noreferrer noopener"', p.page("/more/"))
+        for url in (
+            "http://docs.example.org/",
+            "https://docs.example.org.example.com/",
+            "https://docs.example.org@elsewhere.org/",
+            "https://docs.example.org:9/",
+            "//example.org",
+        ):
+            with self.assertRaises(ValueError):
+                Fragment(p.hosts).render(f'<a href="{url}">no</a>')
+
+
+class ResourceFeed(unittest.TestCase):
+    def test_numeric_public_fields_only(self):
+        account = dict(name="alice", active=True, devices=[0], pids=[3472], cpu=0.25, home="/home/alice")
+        data = dict(
+            at=50,
+            version=1,
+            accounts=[account],
+            paths=[],
+            times={"io": 11, "raw": 45},
+            stale=["nfs", "secret"],
+            volumes=[dict(name="Pool", total=10, free=3, raw=1)],
+        )
+        out = project(data)
+        self.assertNotIn("paths", out)
+        self.assertEqual(out["stale"], ["nfs"])
+        self.assertNotIn("raw", out["times"])
+        self.assertNotIn("raw", out["volumes"][0])
+        self.assertEqual(out["accounts"][0]["cpu"], 0.25)
+        self.assertEqual(out["accounts"][0]["devices"], [0])
+        self.assertIsNone(out["accounts"][0]["ext_tx"])
+        self.assertNotIn("pids", out["accounts"][0])
+        self.assertNotIn("home", out["accounts"][0])
+        for bad in (-1, True, float("nan"), float("inf"), "1.0"):
+            with self.assertRaises(ValueError):
+                project(dict(data, accounts=[dict(account, cpu=bad)]))
+
+    def test_pending_and_empty(self):
+        self.assertEqual(project(dict(version=1, pending=True)), {"pending": True})
+        with self.assertRaises(ValueError):
+            project(dict(version=1, at=None, accounts=[]))
+
+
+class Metrics(unittest.TestCase):
+    def test_time_windows_are_open_on_left_and_expire(self):
+        rows = []
+        for i in range(121):
+            rows = t.append(rows, 30 * i, [i % 7])
+        self.assertEqual(len(rows), 120)
+        windows = t.summarize(rows, 0, 0)
+        for period in t.PERIODS:
+            n = period // 30
+            self.assertEqual(windows[str(period)], [sum(i % 7 for i in range(121 - n, 121)) / n, False, n])
+        self.assertEqual(t.append(rows, 1, [1]), [[1, [1]]])
+        self.assertEqual(t.append(rows, 7200, [1]), [[7200, [1]]])
+
+    def test_missing_is_different_from_zero(self):
+        rows = [[30, [100]], [60, [None]], [90, [0]], [120, [20]]]
+        self.assertEqual(t.summarize(rows, 0, 0)["120"], [40, True, 3])
+        self.assertEqual(t.summarize(rows[:1] + rows[2:], 0, 0)["120"], [40, True, 3])
+        self.assertEqual(t.summarize([[30, [None]]], 0, 0)["120"], [None, True, 0])
+
+    def test_recover_one_source_while_the_other_fails(self):
+        good = lambda n: [dict(id=0, core=75, hbm_mib=[2, 4], processes=0, users={}, unknown=0)]
+        extra = {k: {"0": 25} for k in t.DCMI_RATE_TYPES}
+        with patch.object(t, "collect", side_effect=good), patch.object(t, "read_dcmi", return_value=extra):
+            old = t.measure({}, 1, 100)
+            with patch.object(t, "collect", side_effect=OSError):
+                new = t.measure(old, 1, 130)
+            self.assertEqual(new["errors"], ["smi"])
+            self.assertEqual(new["last"], dict(smi=100, dcmi=130))
+            self.assertEqual(new["history"]["core"], [[100, [75]]])
+            self.assertFalse(new["available"])
+            with patch.object(t, "read_dcmi", return_value={}):
+                new = t.measure(new, 1, 160)
+            self.assertTrue(new["available"])
+            self.assertEqual(new["last"], dict(smi=160, dcmi=130))
+            self.assertEqual(new["devices"][0]["rates"]["vector"], 25)
+            self.assertEqual(new["errors"], ["dcmi"])
+            self.assertEqual(set(new["history"]), set(t.KEYS))
+            self.assertNotIn("hbm_mib", new["history"])
+            fresh = t.measure(new, 1, 10)
+            self.assertEqual(fresh["history"]["core"], [[10, [75]]])
+            self.assertFalse(fresh["errors"])
+
+    def test_per_device_dedup_and_ambiguous_pid(self):
+        def proc(pid):
+            if pid == 4:
+                raise ProcessLookupError()
+            return (100, 1001) if pid == 1 else (200, 300100)
+
+        with (
+            patch.object(t, "process_identity", side_effect=proc),
+            patch.object(t.os, "sysconf", return_value=100),
+            patch.object(t, "user_ranges", return_value=[(300000, 310000, 1001)]),
+            patch.object(t.pwd, "getpwuid", return_value=Mock(pw_name="alice")) as lookup,
+        ):
+            users, unknown = t.ownership([(1, 0), (1, 0), (1, 1), (2, 0), (4, 1)], 20)
+        self.assertEqual(users, {0: {"alice": [2, 19]}, 1: {"alice": [1, 19]}})
+        self.assertEqual(unknown, {1: 1})
+        self.assertTrue(all(call[0] == (1001,) for call in lookup.call_args_list))
+
+    def test_overlapping_subordinates_are_ignored(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                t.pwd,
+                "getpwall",
+                return_value=[Mock(pw_name="alice", pw_uid=2001), Mock(pw_name="bob", pw_uid=2002)],
+            ),
+        ):
+            p = Path(tmp) / "subuid"
+            p.write_text("alice:50000:100\nbob:50100:100\n")
+            self.assertEqual(t.user_ranges(p)[0], (50000, 50100, 2001))
+            p.write_text("alice:50000:100\nbob:50050:100\n")
+            self.assertFalse(t.user_ranges(p))
+            p.write_text("alice:2002:1\n")
+            self.assertFalse(t.user_ranges(p))

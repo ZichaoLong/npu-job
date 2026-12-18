@@ -1,0 +1,69 @@
+<h1>镜像手册</h1>
+<div class="guide rules"><aside aria-label="手册目录"><a href="#run">用镜像运行作业</a><a href="#mount">让容器看到代码和数据</a><a href="#connect">连接正在运行的容器</a><a href="#save">安装依赖，保存成新镜像</a><a href="#resume">抢占后使用哪个容器</a><a href="#export">构建与导出镜像</a></aside>
+<div><div class="intro"><p>镜像是一份可以反复使用的软件环境。每次作业获配时，系统用你选择的镜像启动一个独立容器。</p>
+<p><strong>修改代码，保存到挂载目录。修改环境，保存为新镜像。保留训练进度，将检查点写入挂载目录。</strong></p>
+</div><article id="run"><h2>用镜像运行作业</h2><p>在作业外用 <code>podman images</code> 查看已有镜像，把 <code>IMAGE</code> 换成镜像名或 ID。提交时固定镜像版本，不自动拉取。进入项目目录，选择训练或交互调试。</p>
+<p><strong>运行训练</strong></p>
+<pre><code class="language-bash">npu-job submit --image IMAGE -v &quot;$PWD:/work&quot; -w /work -- python ./train.py
+</code></pre>
+<p><strong>打开调试终端</strong></p>
+<pre><code class="language-bash">npu-job submit --interactive --image IMAGE -v &quot;$PWD:/work&quot; -w /work
+</code></pre>
+<p>获配后才会启动容器。卡数、排队、保障和时限与其他作业相同，详见<a href="/guide.html">作业手册</a>。交互默认打开 Bash，镜像需提供 <code>/bin/bash</code>。脚本作业省略运行命令时使用镜像的默认命令。</p>
+</article><article id="mount"><h2>让容器看到代码和数据</h2><p><code>-v &quot;$PWD:/work&quot;</code> 将当前项目挂到容器内的 <code>/work</code>，<code>-w /work</code> 指定启动目录。默认不挂载项目和家目录。环境依赖由镜像提供。</p>
+<pre><code class="language-bash">npu-job submit --image IMAGE -v &quot;$PWD:/work&quot; -w /work \
+  -v /path/to/data:/data:ro -- python ./train.py
+</code></pre>
+<p>把 <code>/path/to/data</code> 换成数据目录。<code>:ro</code> 表示只读。训练程序可以读 <code>/data</code>，将检查点写进 <code>/work</code> 下的目录。多份作业写入同一挂载目录时，建议各用自己的输出子目录。</p>
+</article><article id="connect"><h2>连接正在运行的容器</h2><pre><code class="language-bash">npu-job connect JOBID
+npu-job connect JOBID -- python -V
+npu-job connect JOBID --host
+</code></pre>
+<p>第一条进入这份作业的同一个容器，第二条只运行一次命令。第三条在已获配的宿主机上打开终端。退出附加终端后，原任务继续。新终端有自己的 shell，原终端临时设置的变量可能需要重新设置。</p>
+<p><code>npu-job cancel JOBID</code> 取消整份作业。在作业外用 <code>podman stop</code> 停止主容器也会让主任务结束。手动另起的容器由你管理，连接、保留和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
+</article><article id="save"><h2>安装依赖，保存成新镜像</h2><p>想让下一份作业继续使用新装的软件，提交交互作业时加 <code>--keep</code>。</p>
+<pre><code class="language-bash">npu-job submit --interactive --image IMAGE --keep
+</code></pre>
+<ol>
+<li>在容器里安装、验证依赖，记下 JobID。输入 <code>exit</code> 退出主终端，交还设备。</li>
+<li>在作业外运行 <code>npu-job show JOBID</code>，复制其中的 <code>podman commit</code> 命令，使用自己的新标签。命令中的 <code>--config</code> 会恢复镜像原有的默认启动设置。</li>
+<li>用 <code>podman images</code> 核对新镜像并测试。确认可用后，用 <code>podman rm 容器ID</code> 删除停止的容器。若保存失败，可留着容器清理空间后重试。</li>
+</ol>
+<p><strong>保留容器与保存镜像是两步操作。</strong> <code>--keep</code> 仅用于交互镜像作业。保留的容器仍占用磁盘。保存镜像会包含容器中写入的文件，可能包括凭据，请在分享前检查。挂载内容与进程运行状态不会被打包。</p>
+</article><article id="resume"><h2>抢占后使用哪个容器</h2><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>容器和进度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>重新连接、回填原地转正</td>
+<td>当前容器和运行中的程序都保留</td>
+</tr>
+<tr>
+<td>同一镜像提交多份作业</td>
+<td>每份作业有独立可写层，共用的可写挂载会互相影响</td>
+</tr>
+<tr>
+<td>脚本作业被抢占，仍有剩余时间</td>
+<td>自动重新排队。再次获配时沿用原 JobID，用提交时的镜像 ID 启动新容器，重新执行原命令</td>
+</tr>
+<tr>
+<td>交互作业被抢占</td>
+<td>会话结束，需要时重新申请。加了 <code>--keep</code> 可以在退出后另存环境</td>
+</tr>
+<tr>
+<td>默认退出</td>
+<td>临时容器被移除，挂载目录中的文件仍在</td>
+</tr>
+</tbody>
+</table>
+<p>例如提交后更新了 <code>project:v1</code> 标签，原作业再次获配时仍使用提交时的版本，挂载目录中的代码和检查点则以重新启动时为准。设备编号可能变化。请让原启动命令能从最近一次完整检查点继续，容器内的临时安装不会自动恢复。</p>
+</article><article id="export"><h2>构建与导出镜像</h2><p>在作业外使用 Rootless Podman。项目有 Containerfile 时，可以直接构建镜像并导出可迁移的归档。</p>
+<pre><code class="language-bash">podman build -t localhost/project:v1 .
+podman save --format docker-archive -o project-v1.tar localhost/project:v1
+</code></pre>
+<p>使用 <code>podman load</code> 或 <code>docker load</code> 导入。导入和导出可能需要较多临时磁盘空间。迁移前确认目标机器的 CPU 架构、驱动和运行环境，并单独保留代码与检查点。</p>
+</article></div></div>

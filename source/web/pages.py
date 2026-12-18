@@ -1,4 +1,5 @@
 """Optional administrator-authored static HTML fragments, loaded at startup."""
+
 from html import escape
 from html.parser import HTMLParser
 import json
@@ -9,11 +10,16 @@ import sys
 
 
 class Fragment(HTMLParser):
-    tags = set(("h1 h2 h3 h4 article section aside div span p pre code kbd br "
-                "a ul li ol dl dt dd strong b i em small table thead tbody tr th td "
-                "details summary blockquote").split())
+    tags = set(
+        (
+            "h1 h2 h3 h4 article section aside div span p pre code kbd br "
+            "a ul li ol dl dt dd strong b i em small table thead tbody tr th td "
+            "details summary blockquote"
+        ).split()
+    )
 
-    def __init__(self):
+    def __init__(self, hosts=()):
+        self.hosts = hosts
         super().__init__()
         self.parts = []
         self.stack = []
@@ -24,7 +30,15 @@ class Fragment(HTMLParser):
         fields = []
         for key, value in attrs:
             if key == "href" and tag == "a":
-                allowed = re.fullmatch(r"(?:/index\.html|/rules\.html|/[a-z][a-z0-9-]*/)?#[a-zA-Z0-9_-]+", value or "")
+                url = value or ""
+                allowed = re.fullmatch(
+                    r"(?:/(?:index|guide|images|rules)\.html|/[a-z][a-z0-9-]*/|/)(?:#[A-Za-z0-9_-]+)?|#[A-Za-z0-9_-]+",
+                    url,
+                )
+                https = re.fullmatch(r"https://([a-z0-9.-]+)(?:/[a-zA-Z0-9._/-]*)?", url)
+                if https and https[1] in self.hosts:
+                    allowed = True
+                    fields.append(' rel="noreferrer noopener"')
             elif key in ("id", "class"):
                 allowed = re.fullmatch("[a-zA-Z][a-zA-Z0-9_ -]*", value or "")
             else:
@@ -66,55 +80,99 @@ def trusted_text(path):
 
 class Pages:
     def __init__(self, directory=Path("/etc/npu-job/web.d"), read=trusted_text):
+        config = directory.parent / "portal.json"
+        self.title = "NPU 作业"
+        self.images = (directory.parent / "containers.json").is_file()
+        self.metrics = None
+        self.hosts = []
+        if config.exists():
+            try:
+                opts = json.loads(read(config))
+                title, hosts = opts.get("title", self.title), opts.get("links", [])
+                images, metrics = opts.get("images", self.images), opts.get("resources")
+                if (
+                    set(opts) - {"title", "links", "images", "resources"}
+                    or not isinstance(title, str)
+                    or not 1 <= len(title.strip()) <= 40
+                    or type(images) is not bool
+                    or not isinstance(hosts, list)
+                    or not all(re.fullmatch("[a-z0-9.-]+", h) for h in hosts)
+                    or metrics is not None
+                    and not re.fullmatch("/run/[A-Za-z0-9_-]+[.]sock", metrics)
+                ):
+                    raise ValueError("invalid options")
+                self.title, self.hosts = escape(title), hosts
+                self.images, self.metrics = images, metrics
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as err:
+                print(f"Ignoring invalid portal settings: {err}", file=sys.stderr)
         self.entries = {}
         self.home = None
         for file in sorted(directory.glob("*.json")):
             try:
                 entry = json.loads(read(file))
-                if not isinstance(entry, dict) or set(entry) - {"title", "path", "directory", "position", "homepage"}:
+                if not isinstance(entry, dict) or set(entry) - {
+                    "title",
+                    "path",
+                    "directory",
+                    "position",
+                    "homepage",
+                }:
                     raise ValueError("invalid page settings")
                 title, url = entry["title"], entry["path"]
-                pos, home = entry.get("position", 3), entry.get("homepage", False)
-                if (not re.fullmatch(r"/[a-z][a-z0-9-]{0,40}/", url) or url in self.entries or url == "/api/"
-                        or not isinstance(title, str) or not 1 <= len(title.strip()) <= 32
-                        or type(pos) is not int or not 0 <= pos <= 3 or type(home) is not bool or home and self.home):
+                pos, home = entry.get("position", 4), entry.get("homepage", False)
+                if (
+                    not re.fullmatch(r"/[a-z][a-z0-9-]{0,40}/", url)
+                    or url in self.entries
+                    or url == "/api/"
+                    or not isinstance(title, str)
+                    or not 1 <= len(title.strip()) <= 32
+                    or type(pos) is not int
+                    or not 0 <= pos <= 4
+                    or type(home) is not bool
+                    or home
+                    and self.home
+                ):
                     raise ValueError("duplicate or invalid page")
-                body = Fragment().render(read(Path(entry["directory"]) / "index.html"))
+                body = Fragment(self.hosts).render(read(Path(entry["directory"]) / "index.html"))
                 self.entries[url] = (pos, escape(title), body)
                 if home:
                     self.home = url
             except (OSError, KeyError, TypeError, ValueError, RuntimeError) as err:
                 print(f"Skipping {file.name}: {err}", file=sys.stderr)
 
-    def nav(self, current):
-        items = []
-        tabs = [("/index.html#overview", "集群概览", "overview"),
-                ("/index.html#guide", "作业手册", "guide"), ("/rules.html", "规则与示例", "")]
-        for n in range(4):
-            for url, (pos, title, _) in self.entries.items():
-                if pos == n:
-                    items.append((url, title, ""))
-            if n < len(tabs):
-                items.append(tabs[n])
-        links = []
-        for url, title, key in items:
-            attrs = ' aria-current="page"' if current == url else ""
-            if key and current == "/index.html":
-                attrs += f' id="tab-{key}"'
-                url = "#" + key
-            links.append(f'<a href="{url}"{attrs}>{title}</a>')
-        return '<nav aria-label="页面">' + "".join(links) + "</nav>"
+    def tabs(self):
+        # Positions refer to slots, so disabling an optional manual leaves
+        # site pages on their chosen side of the remaining entries.
+        core = [
+            ("/index.html", "集群概览"),
+            ("/guide.html", "作业手册"),
+            ("/images.html", "镜像手册") if self.images else None,
+            ("/rules.html", "NPU 调度规则"),
+        ]
+        for pos, tab in enumerate(core + [None]):
+            for url, (slot, title, _) in self.entries.items():
+                if pos == slot:
+                    yield url, title
+            if tab:
+                yield tab
 
-    def builtin(self, name, text):
-        if not self.entries:
-            return text
-        return re.sub(r'<nav aria-label="页面">.*?</nav>', lambda _: self.nav("/" + name),
-                      text, count=1, flags=re.S).replace('href="./#overview"', 'href="/index.html#overview"')
-
-    def page(self, url):
-        _, title, body = self.entries[url]
+    def page(self, url, body=None):
+        if body is None:
+            body = self.entries[url][2]
+        tabs = dict(self.tabs())
+        nav = []
+        for path, name in tabs.items():
+            current = ' aria-current="page"' if path == url else ""
+            nav.append(f'<a href="{path}"{current}>{name}</a>')
+        app = ""
+        if url in ("/index.html", "/guide.html"):
+            app = '<script defer src="/web.js"></script>'
+        if url == "/index.html":
+            app += '<script defer src="/monitor.js"></script>'
         return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css"></head>
-<body><header><div class="top"><a class="brand" href="/index.html#overview">NPU 作业</a>
-{self.nav(url)}</div></header><main>{body}</main></body></html>"""
+<title>{tabs[url]} · {self.title}</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+<script defer src="/portal.js"></script>{app}</head>
+<body><header><div class="top"><a class="brand" href="/">{self.title}</a>
+<nav aria-label="页面">{"".join(nav)}</nav></div></header>
+<main>{body}</main></body></html>"""

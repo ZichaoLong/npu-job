@@ -1,35 +1,53 @@
-// Run in a Playwright CLI session that has the dashboard open.
+// Run from any portal tab in a Playwright CLI session.
 async page => {
-    const base = await page.evaluate(() => new URL('./', location.href).href);
+    const base = await page.evaluate(() => location.origin);
+    const paths = await page.locator('header nav a').evaluateAll(nodes => nodes.map(a => a.pathname));
     const checks = [];
-    for (const width of [1280, 375, 320]) {
+    for (const width of [1280, 960, 680, 375, 320]) {
         await page.setViewportSize({width, height: 820});
-        for (const path of ['rules.html', '#guide']) {
+        for (const path of paths) {
             await page.goto(base + path);
-            const guide = page.locator('.guide:visible');
-            await guide.waitFor();
-            const result = await guide.evaluate(root => {
-                const emphasis = root.querySelectorAll('article :is(p, li, th, td) :is(strong, b)');
-                const properties = ['fontSize', 'fontFamily', 'lineHeight', 'letterSpacing'];
-                const different = [...emphasis].find(node => {
+            await page.locator('header nav a[aria-current="page"]').waitFor();
+            if (path === '/guide.html') await page.locator('#guarantees tr').first().waitFor();
+            const result = await page.evaluate(() => {
+                const props = ['fontSize', 'fontFamily', 'lineHeight', 'letterSpacing'];
+                const emphasis = document.querySelectorAll('article :is(p, li, th, td) :is(strong, b)');
+                const mismatch = [...emphasis].find(node => {
                     const style = getComputedStyle(node);
                     const parent = getComputedStyle(node.parentElement);
-                    return Number(style.fontWeight) < 600 || properties.some(key => style[key] !== parent[key]);
+                    return Number(style.fontWeight) < 600 || props.some(key => style[key] !== parent[key]);
                 });
-                return {count: emphasis.length, mismatch: different?.textContent};
+                const covered = [...document.querySelectorAll('.snippet')].some(node => {
+                    const code = node.querySelector('pre').getBoundingClientRect();
+                    const copy = node.querySelector('button').getBoundingClientRect();
+                    return code.top < copy.bottom && code.right > copy.left;
+                });
+                const missing = [...document.querySelectorAll('main a[href^="#"]')].find(a =>
+                    !['#jobs-view','#accounts','#npu','#storage','#network'].includes(a.hash) && !document.getElementById(a.hash.slice(1)));
+                return {
+                    mismatch: mismatch?.innerText,
+                    emphasis: emphasis.length,
+                    path: document.querySelector('header nav a[aria-current]').pathname,
+                    top: window.scrollY,
+                    header: document.querySelector('header').getBoundingClientRect().top,
+                    overflow: document.documentElement.scrollWidth - innerWidth,
+                    missing: missing?.hash,
+                    covered
+                };
             });
-            if (!result.count || result.mismatch) {
-                throw Error(`${path} at ${width}px: unexpected emphasis: ${result.mismatch ?? 'none found'}`);
+            if (path !== result.path || result.mismatch || result.top || result.header ||
+                result.overflow || result.covered || result.missing) {
+                throw Error(path+' at '+width+'px '+JSON.stringify(result));
             }
-            checks.push({width, path, emphasis: result.count});
+            if (path === '/index.html') {
+                const cards = page.locator('.summary article');
+                const large = await cards.evaluateAll(nodes => nodes.length && nodes.every(card =>
+                    parseFloat(getComputedStyle(card.querySelector('strong')).fontSize) >
+                    parseFloat(getComputedStyle(card.querySelector('span')).fontSize)));
+                if (!large) throw Error('Overview metric too small at '+width+'px');
+            }
+            checks.push({width, path, emphasis: result.emphasis});
         }
-        await page.goto(base + '#overview');
-        const cards = page.locator('.summary article');
-        await cards.first().waitFor();
-        const large = await cards.evaluateAll(nodes => nodes.every(card =>
-            parseFloat(getComputedStyle(card.querySelector('strong')).fontSize) >
-            parseFloat(getComputedStyle(card.querySelector('span')).fontSize)));
-        if (!large) throw Error(`Overview metric too small at ${width}px`);
     }
     return checks;
 }

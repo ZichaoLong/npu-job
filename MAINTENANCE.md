@@ -34,6 +34,14 @@ NPU_TEST_RESOURCES=shared bash /release/qualification/live-role.sh
 
 ## 用户文档
 
-四个 QoS 的简明说明和常用命令示例统一维护在 `source/guide.py`。终端直接读取它们。简明网页在 `source/web/index.html` 排版，QoS 列表和镜像作业段落由生成器更新，站点数值由队列快照提供。Markdown 手册由 `manuals/user.md.in`、共享说明和示例以及调度器的 `public_rules()` 生成。“规则与示例”网页直接从两层设计文档的用户相关章节生成。修改后，在安装了 markdown-it-py 的开发环境运行 `python3 -B tools/render-guides.py`，用 `--check` 检查，并一同提交生成结果。安装发行包只需既有的运行依赖。
+四个 QoS 的简明说明和常用命令示例统一维护在 `source/guide.py`。终端直接读取它们。网页作业手册在 `source/web/guide.html` 排版，生成器同步 QoS 列表，网页按站点规则填入设备数、时限和保障表。Markdown 版本由 `manuals/user.md.in` 生成。镜像手册的 Markdown 和网页共用 `manuals/images.md.in`。NPU 调度规则页从两层设计文档的用户相关章节生成。站点指南、站点采样服务与其他产品手册由各站点或供应项目独立维护。
 
-调整网页排版后，用 Playwright CLI 打开待验收的站点，在仓库根执行 `playwright-cli run-code --filename=tools/check-web-typography.js`，检查桌面和窄屏下的正文强调与概览数字。
+修改后，在安装了 markdown-it-py 的开发环境运行 `python3 -B tools/render-guides.py`，用 `--check` 检查，并一同提交生成结果。安装发行包只需既有的运行依赖。
+
+## 网页和采样
+
+在 `source/web/pages.py` 维护可选页、站点设置和静态片段的白名单。`portal.js` 提供导航和复制，`web.js` 负责作业和手册数据，`monitor.js` 绘制设备与可选的资源面板。`resources.py` 只读本地发布者提供的公开字段。部署契约见[管理员手册](manuals/admin.md)。
+
+用 Playwright CLI 打开待验收的任一栏目，在仓库根执行 `playwright-cli run-code --filename=tools/check-web-typography.js`，检查各栏目在桌面和窄屏下的页首、导航、字号、锚点和复制按钮。再用真实终端验证作业、镜像和设备归属，断开可选发布者验证队列仍能读取。切到后台或离开资源面板后，页面应停止询问发布者。
+
+`source/telemetry.py` 由现有硬件计时器调用。`source/tests/portal.py` 覆盖时间窗口、身份映射、采样源独立失败、静态扩展和公开字段投影。改变采样逻辑后，现场核对物理 ID、设备有负载和空闲两种状态，跨越一小时独立复算三个时间窗口，核查快照只含聚合数据。监控对调度没有写入权限。

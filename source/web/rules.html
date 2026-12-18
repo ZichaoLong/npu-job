@@ -1,9 +1,4 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>规则与示例 · NPU 作业</title><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
-<body><header><div class="top"><a class="brand" href="./#overview">NPU 作业</a><nav aria-label="页面">
-<a href="./#overview">集群概览</a><a href="./#guide">作业手册</a><a href="rules.html" aria-current="page">规则与示例</a>
-</nav></div></header><main><h1>规则与示例</h1><div class="guide rules"><aside aria-label="目录">
+<h1>NPU 作业调度规则与示例</h1><div class="guide rules"><aside aria-label="目录">
 <a href="#topic-1">调度偏好</a><a href="#topic-2">公平性</a><a href="#topic-3">1. 资源、身份和本次作业的权限</a><a href="#topic-4">2. 从一次请求到一组实际设备</a><a href="#topic-5">3. 每轮保障、交互和重排</a><a href="#topic-6">4. 普通队的公平份额和个人限额</a><a href="#topic-7">5. 默认回填与大作业留位</a><a href="#topic-8">6. 资源足够时只回收必要的作业</a><a href="#topic-9">7. 用户可见信息与调参依据</a></aside><div><article id="topic-1"><h2>调度偏好</h2><table>
 <thead>
 <tr>
@@ -316,4 +311,4 @@
 </tbody>
 </table>
 <p>保留带时间、用户、JobID、卡数和 Device 的实际分配区间，以及取得保障、回收、重排及原因。按申请规模比较同档等待时间、保障内中断后的恢复时间、回填利用的卡时、为整组留位造成的闲置，以及同一作业反复中断的次数。持续 30 秒仍在原生 PENDING 时，复查原因、挂起并再次核对节点尚未接单后，才释放本次预留。该请求按 30、60、最多 120 秒退避重试，其他请求可用腾出的资源。设备预计窗口同时考虑前序整组留位和个人并发名额，依据不足时只列出等待条件。借用作业显示前序 JobID 和所借 Device。管理员可用相同的请求记录对照不同参数，再公布变更。修改普通队公式时重算后续排序和预计时刻，用户无须重新提交，已获配的作业保留本轮剩余保障。</p>
-</article></div></div></main></body></html>
+</article></div></div>

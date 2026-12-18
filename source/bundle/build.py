@@ -23,7 +23,7 @@ manuals = args.manuals or root.parent / "manuals"
 # Python files are present. A release must support native rebuilds and handover.
 for directory, names in (
     (root, ("slurm-npu-job.spec", "controller.patch", "loopback.patch", "devices.patch", "task_npu_job.c", "site_grant.h")),
-    (manuals, ("user.md", "admin.md", "design.md", "host.md", "multinode.md", "verification.md")),
+    (manuals, ("user.md", "npu-job-images.md", "admin.md", "design.md", "host.md", "multinode.md", "verification.md")),
 ):
     for filename in names:
         if not (directory / filename).is_file():
@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copy2(dist / f, release / "artifacts" / f)
     if (manuals / "user.md.in").is_file():
         shutil.copy2(manuals / "user.md.in", release / "manuals" / "user.md.in")
+        shutil.copy2(manuals / "images.md.in", release / "manuals" / "images.md.in")
     for document in manuals.glob("*.md"):
         shutil.copy2(document, release / "manuals" / document.name)
     shutil.copytree(root.parent / "host", release / "host")

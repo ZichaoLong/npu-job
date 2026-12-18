@@ -30,7 +30,7 @@ def expand_examples(text):
 
 
 def web_hint(port, english=False):
-    url = f"http://127.0.0.1:{port}/index.html#guide"
+    url = f"http://127.0.0.1:{port}/guide.html"
     if english:
         return f"User guide and job status   Forward {port} via SSH/VS Code, then open {url}"
     return f"使用手册与作业状态　SSH/VS Code 转发 {port} 后打开 {url}"

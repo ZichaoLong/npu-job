@@ -5,6 +5,7 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 | 想了解什么 | 入口 |
 |---|---|
 | 提交脚本作业、进入交互终端、查看为何还在等 | [用户手册](manuals/user.md) |
+| 用 Podman 运行训练、保存调试环境、从检查点接续 | [镜像手册](manuals/npu-job-images.md) |
 | 调度偏好、公平性和详细规则 | [两层产品设计](manuals/design.md) |
 | 准备驱动、设备权限，选择 CPU 和主存策略 | [主机设置](manuals/host.md) |
 | 安装、启动、卸载原生 Slurm 和 NPU Job | [安装手册](source/bundle/README.md) |
@@ -15,16 +16,16 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 
 一个计算后端管理一个设备池，也可以另设登录前端。设备数量、CPU 拓扑、账号和直用权限在部署清单中填写。当前发行提供 CANN 设备后端、适配 HCE 2.0 aarch64 和 统一 cgroup v2 的 Slurm 25.11.9 RPM。RPM 包含分配授权补丁和两种资源模式的任务插件。其他驱动、系统或多计算节点需要对应适配和验收。 [原生构建](artifacts/README.md) · [登录与多节点](manuals/multinode.md)
 
-可选用 Rootless Podman 在获配的作业步中运行镜像。管理员可在网页导航中插入本站指南。两项均由站点选择开启。见[管理员手册](manuals/admin.md)。
+可选用 Rootless Podman 在获配的作业步中运行镜像。集群概览可查看作业、每个设备的获配情况、驱动进程所属账户和最近一小时利用率。管理员可在网页导航中插入静态手册，也可接入站点自己的账户、存储和网络统计。见[管理员手册](manuals/admin.md)。
 
 ## 构建和安装
 
 从 [GitHub Releases](https://github.com/ZichaoLong/npu-job/releases/latest) 下载发行归档和同名 SHA-256 文件，或在对应标签的干净克隆中生成离线发行包。构建归档需要 Python 3.9+、GNU tar 和 gzip。
 
 ```bash
-git checkout v2.1.1
+git checkout v2.2.0
 python3 -B source/bundle/build.py dist
-(cd dist && sha256sum -c npu-job-site-2.1.1.tar.gz.sha256)
+(cd dist && sha256sum -c npu-job-site-2.2.0.tar.gz.sha256)
 ```
 
 管理员在独立目录解包，按主机设置手册准备驱动、ACL、MUNGE 和 MariaDB，把 `profiles/standalone.json` 复制为部署清单并填写实际值。在解包目录运行以下命令。安装器启动服务，`verify` 核对 Slurm、设备授权和网页快照。

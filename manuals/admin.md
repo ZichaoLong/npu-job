@@ -107,6 +107,19 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
+## 从 2.1.1 更新
+
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.2.0 解包目录完成更新。
+
+```bash
+./npu-job-site update-policy
+./npu-job-site verify
+```
+
+标准 2.1.1 安装只升级用户文档、网页、命令帮助和硬件采样。安装器重启网页，硬件采样在下一轮自动切换。调度器、看门狗、Slurm 和原生 RPM 保持运行。升级后检查网页，计算后端另查 `npu-job admin audit` 和计时器。手工改过受管文件时先核对差异。
+
+回退时先还原站点配置与配套采样服务，在 2.2.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+
 ## 从 2.0.0 或 2.1.0 更新
 
 两个角色均保留原生 RPM 和调度账本。先核对旧版 `verify` 和系统配置，排空队列，暂停分配并做冷备。在新发行目录运行 `./npu-job-site update-policy` 和 `./npu-job-site verify`，再核对 `npu-job admin audit` 和网页，恢复分配。若需回退，先排空队列并停用额外的容器清理计时器。在同一新版发行目录执行 `./npu-job-site update-policy --revert`，使用旧版 `verify` 复核。回退不删除个人镜像、额外网页、容器和运行时配置。管理这些站点自有文件时须单独备份。
@@ -135,14 +148,43 @@ journalctl --user -u npu-job-containers.service
 
 正常退出由 Podman 移除临时容器。强制退出后，计时器交叉核对新鲜队列、Slurm、授权、作业 cgroup、容器 ID 和进程。遇到身份不符、PID 仍在使用或状态不明时保留现场。保留的容器不会被强制删除。个人引擎报错时检查项目配额、临时空间和用户服务日志。
 
-## 增加站点指南
+## 网页与站点指南
 
-管理员可把静态 HTML 片段放在独立目录的 `index.html`，在 `/etc/npu-job/web.d/` 下为每页建立一个 JSON 文件，然后重启 `npu-job-web.service`。下面让指南排在第一位，打开根地址仍先看概览。
+内置页面各有独立地址。`/index.html` 显示集群概览，`/guide.html` 是作业手册，`/images.html` 是可选的镜像手册，`/rules.html` 解释 NPU 作业调度。默认根地址打开概览。原 `/#guide` 链接仍可打开手册。点击导航回到相应页面顶部，章节链接定位到指定小节。
+
+按需创建 `/etc/npu-job/portal.json`。下例使用自定义标题，允许扩展页指向指定的 HTTPS 主机。
+
+```json
+{"title":"开发服务器","links":["docs.example.org"]}
+```
+
+未设置标题时显示“NPU 作业”。默认按 `/etc/npu-job/containers.json` 是否存在显示镜像手册。独立登录前端可设 `"images":true`。此项仅控制手册显示。`links` 只接受精确的主机名，默认不允许外链。`resources` 用于下文的可选统计。
+
+管理员可以把静态 HTML 片段放在独立目录的 `index.html`，在 `/etc/npu-job/web.d/` 下为每页建立一个 JSON 文件。下例让指南排在第一位，根地址仍先看概览。
 
 ```json
 {"title":"本站指南","path":"/site/","directory":"/usr/local/share/site-guide","position":0,"homepage":false}
 ```
 
-`position` 为 0 到 3，表示前面有几个内置页面。同一位置按配置文件名排序。最多一页可设 `homepage` 为 true。内置概览和手册始终可通过 `/index.html#overview`、`/index.html#guide` 访问。路径只允许小写字母开头的单段字母、数字和短横线。全部文件和路径组件须 root 所有、其他人不可写，禁止符号链接。页面和配置各限 512 KiB。网页服务需能读取。
+`position` 取 0 到 4，依次插入概览前、作业手册前、镜像手册前、调度规则前、调度规则后。隐藏镜像手册时仍保留这个排序位置。同一位置按配置文件名排序。最多一页可设 `homepage` 为 true。路径只允许小写字母开头的单段字母、数字和短横线。全部文件和路径组件须 root 所有、其他人不可写，禁止符号链接。页面和配置各限 512 KiB，网页服务需能读取。
 
-只提供正文，示例为 `<h1>本站指南</h1><article><h2>入门</h2><p>先看 <a href="/index.html#guide">作业手册</a>。</p></article>`。可使用文本、标题、列表、表格、代码和本页或站内章节链接。仅接受有限的 HTML 标签以及 id、class 和受限 href。网页不执行扩展脚本，也不提供目录浏览。配置有误时跳过该页，检查服务日志。页面对能访问本站网页的所有人可见，禁止放入账户秘密。
+只提供正文，例如 `<h1>本站指南</h1><article><h2>入门</h2><p>先看 <a href="/guide.html">作业手册</a>。</p></article>`。可用标题、列表、表格、代码和链接。`<pre><code>` 自动带复制按钮。支持本页锚点、已注册的站内路径和经允许的 HTTPS 主机路径。仅接受有限的 HTML 标签以及 id、class 和受限 href。网页不执行扩展脚本，也不提供目录浏览。配置有误时跳过该页，检查服务日志。页面对能访问本站网页的所有人可见，禁止放入账户秘密。修改以上内容后重启 `npu-job-web.service`。
+
+## NPU 详情
+
+计算后端的 `npu-job-hardware.timer` 在每次采样结束约 30 秒后再次启动。网页浏览和命令行查询都复用 `/run/npu-job-scheduler/hardware.json`，重启机器后重新积累。`npu-smi` 提供物理编号、AICore、HBM 和活跃进程。CANN 后端从 `/usr/local/dcmi/libdcmi.so` 读取 NPUUtil、AIVector、AICPU，并由逻辑 ID 映射到同一套物理编号。某个来源失败时保留该来源上次成功的值和时间。查看过期标记和服务日志，缺样不能推断空闲。
+
+`/api/status` 的 `hardware` 记录这四项利用率最近一小时的点和最近 2 分钟、8 分钟、1 小时的有效样本算术平均。左开右闭，窗口未满、存在空值或间隔超过 45 秒时标星。HBM 仅展示最近一次有效驱动采样。实际使用者来自驱动活跃进程的有效 UID，可明确归属的 `/etc/subuid` 映射合并到对应账户。查不到、身份变化或有歧义时显示未知。按账户给出每个设备的进程数和最长进程时长，不发布 PID 和命令行。调度分配以队列为准，进程启动和采样之间可能有延迟。
+
+## 可选站点资源统计
+
+设置 `"resources":"/run/site-resources.sock"` 后，集群概览增加账户资源、存储和网络。发布者由站点维护。默认关闭，网页服务以非特权账户运行，只向固定路径的 root 所有的 Unix 流套接字建立连接，核对对端 UID 为 0。每个连接只读一行不超过 1 MiB 的 UTF-8 JSON，超时 1.5 秒，不发送查询参数。建议单独提供只含公开汇总的套接字，并检查网页和本地套接字各自的可见范围。不能把私有运维接口直接接到这里。
+
+```json
+{"version":1,"at":1800000000,"accounts":[{"name":"example","active":true,"cpu":2.5,"memory":4.0,"devices":[0],"read":1.2,"write":0.0,"project":5,"soft":10,"hard":15,"deadline":0,"scratch":1,"limit":4,"nfs":2,"ext_rx":1,"ext_tx":0,"int_rx":0,"int_tx":0}],"nic":[1.2,0.2],"volumes":[{"name":"Data","free":250,"total":500}],"times":{"memory":1800000000,"io":1800000000,"net":1800000000,"project":1800000000,"scratch":1800000000,"nfs":1800000000},"stale":[]}
+```
+
+- `at`、`times` 和 `deadline` 使用 Unix 秒，`deadline` 为 0 表示没有进行中的宽限期。`stale` 列出失效的来源名称，取值与 `times` 的键相同。首轮采样可返回 `{"version":1,"pending":true}`，HTTP 层以 202 响应。
+- CPU 按逻辑核，内存按 PSS，容量用 GiB，I/O 和网络用 MB/s，`nic` 为整机接收和发送。`devices` 使用物理编号数组。`ext` 和 `int` 分别代表公网和内网，`rx` 和 `tx` 分别代表接收和发送。
+- `project` 为个人已用量，`soft` 和 `hard` 是两种限额，均为 0 表示没有限额。`scratch` 和 `limit` 表示临时已用和上限。缺失值用 `null`，避免将未知用量记为 0。
+- 网页只在资源标签可见时请求 `/api/resources`，服务端合并一秒内的重复请求。发布者离线时显示提示，队列和设备仍可独立查看。取消 `resources` 设置并重启网页后即可移除这三个面板。
