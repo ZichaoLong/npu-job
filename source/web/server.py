@@ -66,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, "text/html; charset=utf-8", PAGES.page(path, body).encode())
         elif path == "/api/resources" and PAGES.metrics:
             try:
-                payload = resource_snapshot(PAGES.metrics)
+                payload = resource_snapshot(PAGES.metrics, PAGES.display_name_label)
                 if not payload.get("pending"):
                     payload = dict(payload, expired=not 0 <= time.time() - payload["at"] <= 15)
                 self.respond(

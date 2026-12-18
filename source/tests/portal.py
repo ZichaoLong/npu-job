@@ -3,14 +3,18 @@
 import contextlib
 import io
 import json
-from pathlib import Path
+import socket
+import stat
+import struct
 import tempfile
 import unittest
-from unittest.mock import patch, Mock
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
 import fixture  # noqa: F401
 import telemetry as t
-from web.pages import Pages, Fragment
+from web import resources
+from web.pages import Fragment, Pages
 from web.resources import project
 
 
@@ -34,10 +38,21 @@ class Navigation(unittest.TestCase):
         pages = Pages(self.web, Path.read_text)
         self.assertEqual(list(dict(pages.tabs())), ["/index.html", "/guide.html", "/more/", "/rules.html"])
         self.assertIsNone(pages.metrics)
+        self.assertIsNone(pages.display_name_label)
         (self.root / "containers.json").write_text("{}")
         pages = Pages(self.web, Path.read_text)
         self.assertIn("/images.html", dict(pages.tabs()))
         self.assertNotIn("/images.html", dict(self.options(images=False).tabs()))
+
+    def test_display_names_require_site_opt_in(self):
+        opts = dict(resources="/run/example.sock")
+        self.assertIsNone(self.options(**opts).display_name_label)
+        self.assertIsNone(self.options(display_name_label="Team").display_name_label)
+        label = self.options(**opts, display_name_label="  Team  ").display_name_label
+        self.assertEqual(label, "Team")
+        for invalid in ("", " ", "team\n", "x" * 25, True, 1, []):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(self.options(**opts, display_name_label=invalid).display_name_label)
 
     def test_escaped_title_and_placement(self):
         p = self.options(images=True, title="A < B", resources="/run/example.sock")
@@ -85,6 +100,40 @@ class Navigation(unittest.TestCase):
 
 
 class ResourceFeed(unittest.TestCase):
+    def test_only_publish_selected_text_and_ignore_invalid_names(self):
+        row = dict(name="alice", display_name="  研究组  ", identity="private", uid=1000, cpu=2)
+        data = dict(at=50, version=1, accounts=[row], display_name_label="untrusted")
+        private = project(data)
+        self.assertNotIn("display_name_label", private)
+        self.assertNotIn("display_name", private["accounts"][0])
+        visible = project(data, "团队")
+        self.assertEqual(visible["display_name_label"], "团队")
+        self.assertEqual(visible["accounts"][0]["display_name"], "研究组")
+        self.assertNotIn("identity", visible["accounts"][0])
+        self.assertNotIn("uid", visible["accounts"][0])
+        missing = project(dict(data, accounts=[{"name": "alice"}]), "Team")
+        self.assertNotIn("display_name", missing["accounts"][0])
+        for bad in (None, False, 8, [], {}, "  ", "x" * 65, "a\tb", "a\u202eb"):
+            result = project(dict(data, accounts=[dict(row, display_name=bad)]), "Team")
+            self.assertEqual(result["accounts"], private["accounts"])
+
+    def test_snapshot_cache_separates_display_name_settings(self):
+        sock = MagicMock()
+        sock.getsockopt.return_value = struct.pack("3i", 1, 0, 0)
+        stream = sock.makefile.return_value.__enter__.return_value
+        stream.readline.return_value = b'{"version":1,"at":50,"accounts":[{"name":"a","display_name":"A"}]}\n'
+        with (
+            patch.object(resources, "_cached", {}),
+            patch.object(Path, "lstat", return_value=Mock(st_uid=0, st_mode=stat.S_IFSOCK)),
+            patch.object(socket, "socket") as connect,
+        ):
+            connect.return_value.__enter__.return_value = sock
+            path = "/run/example.sock"
+            self.assertIn("display_name", resources.resource_snapshot(path, "Name")["accounts"][0])
+            self.assertNotIn("display_name", resources.resource_snapshot(path)["accounts"][0])
+            self.assertEqual(resources.resource_snapshot(path, "Name")["display_name_label"], "Name")
+            self.assertEqual(connect.call_count, 2)
+
     def test_numeric_public_fields_only(self):
         account = dict(name="alice", active=True, devices=[0], pids=[3472], cpu=0.25, home="/home/alice")
         data = dict(

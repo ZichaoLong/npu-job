@@ -11,9 +11,11 @@
   const pct = (n) => (n == null ? '—' : fmt(n) + '%');
   const table = byId('readings');
   const trend = byId('trend');
+  const compact = window.matchMedia('(max-width: 680px)');
   let panel,
     order,
     desc,
+    nameColumn = false,
     device = null,
     resources,
     pending = false,
@@ -31,7 +33,7 @@
       link.type = 'button';
       if (i === order) col.setAttribute('aria-sort', desc ? 'descending' : 'ascending');
       link.onclick = () => {
-        desc = i === order ? !desc : i > 0;
+        desc = i === order ? !desc : i > 0 && !(nameColumn && i === 1);
         order = i;
         render();
         table.tHead.rows[0].cells[i].firstChild.focus({ preventScroll: true });
@@ -245,6 +247,15 @@
 
   function accountRows(term) {
     const r = resources;
+    const label = r?.display_name_label;
+    searchHint(label ? '查找账户或' + label : '查找账户');
+    const separate = !!label && panel === 'accounts' && !compact.matches;
+    if (separate !== nameColumn) {
+      // Keep the selected metric when the display name moves into the account cell.
+      if (order > 0) order += separate ? 1 : -1;
+      if (order === 0) desc = false;
+      nameColumn = separate;
+    }
     const old = unavailable || (r && r.expired);
     const bad = r?.stale || [];
     const title = {
@@ -289,8 +300,11 @@
       ];
     if (panel === 'network')
       labels = ['账户', '公网接收', '公网发送', '内网接收', '内网发送', '总接收', '总发送'];
+    if (nameColumn) labels.splice(1, 0, label);
     for (const v of r?.accounts || []) {
-      if (!v.name.toLowerCase().includes(term) || (active && !v.active)) continue;
+      const display = label ? v.display_name : null;
+      if (active && !v.active) continue;
+      if (!v.name.toLowerCase().includes(term) && !display?.toLowerCase().includes(term)) continue;
       const rx = sum(v.ext_rx, v.int_rx),
         tx = sum(v.ext_tx, v.int_tx);
       let key,
@@ -305,6 +319,19 @@
           v.devices?.join(', ') || (v.devices ? '—' : '?'),
           ...key.slice(4).map((n) => fmt(n, 2)),
         ];
+        if (label) {
+          const caption = textNode(nameColumn ? 'span' : 'small', display ?? '—');
+          caption.className = 'display-name';
+          if (nameColumn) {
+            key.splice(1, 0, display);
+            view.splice(1, 0, caption);
+          } else {
+            const account = textNode('div', v.name);
+            account.className = 'account-stack';
+            account.append(caption);
+            view[0] = account;
+          }
+        }
       } else if (panel === 'storage') {
         const unlimited = v.hard === 0 && v.soft === 0;
         const remain = v.limit != null && v.scratch != null ? Math.max(0, v.limit - v.scratch) : null;
@@ -371,6 +398,11 @@
     );
   }
 
+  function searchHint(hint) {
+    const input = byId('find');
+    input.placeholder = hint;
+    input.setAttribute('aria-label', hint);
+  }
   function render() {
     if (panel === 'jobs-view') return;
     const term = byId('find').value.trim().toLowerCase();
@@ -413,8 +445,9 @@
     panel = link.hash.slice(1);
     order = 0;
     desc = false;
+    nameColumn = false;
     byId('find').value = searches.get(panel) || '';
-    byId('find').placeholder = panel === 'npu' ? '账户、Device 或 JobID' : '查找账户';
+    if (panel === 'npu') searchHint('账户、Device 或 JobID');
     byId('jobs-panel').hidden = panel !== 'jobs-view';
     byId('monitor').hidden = panel === 'jobs-view';
     byId('interval').hidden = panel !== 'npu';
@@ -432,6 +465,9 @@
     if (panel === 'npu') render();
   });
   document.addEventListener('visibilitychange', load);
+  compact.addEventListener('change', () => {
+    if (panel === 'accounts') render();
+  });
   byId('interval').onchange = render;
   byId('find').oninput = render;
   byId('active-only').onchange = render;

@@ -169,6 +169,7 @@ code{font-family:var(--mono)}
 #readings tr>:first-child{position:sticky;left:0;background:var(--paper)}
 #readings th:first-child{background:var(--soft)}
 #readings td:first-child{font-weight:600}
+#readings .display-name{display:block;width:max-content;max-width:16em;white-space:normal;overflow-wrap:anywhere;font-weight:400}
 #readings td button{font:600 13px var(--mono);color:var(--accent)}
 #notes{margin:14px 0 0;line-height:1.7}
 #capacities{display:grid;grid-template-columns:repeat(auto-fit,minmax(162px,1fr));gap:10px}
@@ -205,6 +206,8 @@ code{font-family:var(--mono)}
   .guide aside{position:static;display:flex;flex-wrap:wrap;margin-bottom:16px;gap:6px 12px;max-height:none}
   .guide aside a{padding:1px 0}
   #monitor .panel{padding:9px}
+  #readings .account-stack{width:max-content;max-width:min(34vw,12em);white-space:normal;overflow-wrap:anywhere}
+  #readings small.display-name{width:auto;max-width:100%;margin-top:2px}
   .toolbar small{margin:0}
   .toolbar{gap:7px}
   .site-grid article{padding:15px}

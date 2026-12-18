@@ -29,7 +29,7 @@ def label(text):
     return text
 
 
-def project(data):
+def project(data, display_name_label=None):
     """Allow only public columns, even when the publisher has extra fields."""
     if data == {"version": 1, "pending": True}:
         return {"pending": True}
@@ -43,10 +43,15 @@ def project(data):
             active=r.get("active") is True,
             devices=[number(d) for d in r["devices"]] if r.get("devices") is not None else None,
         )
+        if display_name_label:
+            # A missing or malformed optional name must not hide resource readings.
+            value = r.get("display_name")
+            if isinstance(value, str) and value.isprintable() and 1 <= len(value.strip()) <= 64:
+                row["display_name"] = value.strip()
         rows.append(row)
     if not number(data["at"]):
         raise ValueError("missing timestamp")
-    return dict(
+    result = dict(
         at=data["at"],
         accounts=rows,
         nic=[number(n) for n in data.get("nic", [])[:2]],
@@ -57,18 +62,22 @@ def project(data):
             for v in data.get("volumes", [])
         ],
     )
+    if display_name_label:
+        result["display_name_label"] = display_name_label
+    return result
 
 
-def resource_snapshot(path):
+def resource_snapshot(path, display_name_label=None):
     # Bound waits and client fan-out. The web service never accepts a path
     # or a command from a request, and cannot access the private collector.
     with _lock:
-        cache = _cached.get(path)
+        key = (path, display_name_label)
+        cache = _cached.get(key)
         if cache and time.monotonic() - cache[0] < 1:
             if cache[1] is None:
                 raise ValueError("temporarily unavailable")
             return cache[1]
-        _cached[path] = (time.monotonic(), None)
+        _cached[key] = (time.monotonic(), None)
         info = Path(path).lstat()
         if info.st_uid != 0 or not stat.S_ISSOCK(info.st_mode):
             raise ValueError("invalid resource source")
@@ -82,6 +91,6 @@ def resource_snapshot(path):
                 line = stream.readline(1024 * 1024)
         if not line.endswith(b"\n"):
             raise ValueError("invalid resource frame")
-        result = project(json.loads(line))
-        _cached[path] = (time.monotonic(), result)
+        result = project(json.loads(line), display_name_label)
+        _cached[key] = (time.monotonic(), result)
         return result

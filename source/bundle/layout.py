@@ -9,7 +9,7 @@ from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
 RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"

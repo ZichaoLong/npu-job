@@ -84,14 +84,16 @@ class Pages:
         self.title = "NPU 作业"
         self.images = (directory.parent / "containers.json").is_file()
         self.metrics = None
+        self.display_name_label = None
         self.hosts = []
         if config.exists():
             try:
                 opts = json.loads(read(config))
                 title, hosts = opts.get("title", self.title), opts.get("links", [])
                 images, metrics = opts.get("images", self.images), opts.get("resources")
+                label = opts.get("display_name_label")
                 if (
-                    set(opts) - {"title", "links", "images", "resources"}
+                    set(opts) - {"title", "links", "images", "resources", "display_name_label"}
                     or not isinstance(title, str)
                     or not 1 <= len(title.strip()) <= 40
                     or type(images) is not bool
@@ -99,10 +101,13 @@ class Pages:
                     or not all(re.fullmatch("[a-z0-9.-]+", h) for h in hosts)
                     or metrics is not None
                     and not re.fullmatch("/run/[A-Za-z0-9_-]+[.]sock", metrics)
+                    or label is not None
+                    and (not isinstance(label, str) or not label.isprintable() or not 1 <= len(label.strip()) <= 24)
                 ):
                     raise ValueError("invalid options")
                 self.title, self.hosts = escape(title), hosts
                 self.images, self.metrics = images, metrics
+                self.display_name_label = label.strip() if label and metrics else None
             except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as err:
                 print(f"Ignoring invalid portal settings: {err}", file=sys.stderr)
         self.entries = {}

@@ -107,18 +107,18 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1 更新
+## 从 2.1.1 或 2.2.0 更新
 
-先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.2.0 解包目录完成更新。
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.2.1 解包目录完成更新。
 
 ```bash
 ./npu-job-site update-policy
 ./npu-job-site verify
 ```
 
-标准 2.1.1 安装只升级用户文档、网页、命令帮助和硬件采样。安装器重启网页，硬件采样在下一轮自动切换。调度器、看门狗、Slurm 和原生 RPM 保持运行。升级后检查网页，计算后端另查 `npu-job admin audit` 和计时器。手工改过受管文件时先核对差异。
+从标准 2.2.0 更新仅涉及网页。从标准 2.1.1 更新还会升级用户文档、命令帮助和硬件采样。安装器重启网页，硬件采样在下一轮自动切换。调度器、看门狗、Slurm 和原生 RPM 保持运行。升级后检查网页，计算后端另查 `npu-job admin audit` 和计时器。手工改过受管文件时先核对差异。
 
-回退时先还原站点配置与配套采样服务，在 2.2.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+回退时先还原站点配置与配套采样服务，在 2.2.1 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
 ## 从 2.0.0 或 2.1.0 更新
 
@@ -188,3 +188,15 @@ journalctl --user -u npu-job-containers.service
 - CPU 按逻辑核，内存按 PSS，容量用 GiB，I/O 和网络用 MB/s，`nic` 为整机接收和发送。`devices` 使用物理编号数组。`ext` 和 `int` 分别代表公网和内网，`rx` 和 `tx` 分别代表接收和发送。
 - `project` 为个人已用量，`soft` 和 `hard` 是两种限额，均为 0 表示没有限额。`scratch` 和 `limit` 表示临时已用和上限。缺失值用 `null`，避免将未知用量记为 0。
 - 网页只在资源标签可见时请求 `/api/resources`，服务端合并一秒内的重复请求。发布者离线时显示提示，队列和设备仍可独立查看。取消 `resources` 设置并重启网页后即可移除这三个面板。
+
+### 可选的账户显示名
+
+在 `portal.json` 中给 `display_name_label` 设置列标题，并让发布者在每个账户中按需提供 `display_name`。例如，以下配置可将 `{"name":"alice","display_name":"研究组"}` 中的「研究组」显示在账户旁。
+
+```json
+{"resources":"/run/site-resources.sock","display_name_label":"团队"}
+```
+
+列标题为 1–24 个可打印字符。显示名允许 1–64 个可打印字符，缺失或格式无效时显示「—」。账户资源在窄屏上将显示名放在登录名下方。账户资源、存储和网络均可按登录名或显示名搜索。作业与设备仍使用登录名。
+
+默认不设置列标题，网页和 `/api/resources` 均不提供显示名。启用后所有能访问网页接口的人均可读取，站点应仅提供允许公开的文本。配置变更后重启网页服务。发布者及其套接字有独立的访问范围，撤下显示名时也应在发布端停止发送该字段。
