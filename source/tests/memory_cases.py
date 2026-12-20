@@ -90,3 +90,77 @@ class Policy(unittest.TestCase):
                     patch.object(policy.signal,"pidfd_send_signal",create=True) as send:
                 self.assertEqual(policy.stop_users(row,[],[(123,("1","old"))]),0)
                 send.assert_not_called()
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        pool, active, state = base/"pool", base/"active", base/"state"
+        job = pool/"slurmstepd.scope/job_12"
+        for d in (job, active, state):
+            d.mkdir(parents=True)
+        for d in (pool,job):
+            (d/"memory.current").write_text("123")
+            (d/"memory.stat").write_text("anon 123\nfile 0\nshmem 0")
+            (d/"memory.high").write_text("max")
+        (pool/"memory.max").write_text("128")
+        (pool/"memory.events.local").write_text("max 0")
+        rec = dict(job=12,uid=21,gen=0,mask=1,sluid="aaa",attempt=1,boot=policy.BOOT.read_text().strip())
+        policy.save(active/"12-0", rec)
+        guard = policy.Guard(pool,state,dict(hard_gib=128,memory_policy=dict(mode="enforce")),
+                             lambda:{21:[]},active=active,config=None,unit=1)
+        return guard,job
+
+    def test_reconcile_both_directions_and_recover(self):
+        from unittest.mock import patch
+        guard, job = self.fixture()
+        alias = job.with_name("job_13")
+        job.rename(alias)
+        with patch.object(policy.time, "monotonic", return_value=100) as now:
+            r = guard.poll()
+            self.assertEqual((r["pending"],r["unknown"]),(["job_13","lease_12"],[]))
+            self.assertEqual(r["reason"],"unmatched-allocation")
+            now.return_value = 103
+            r = guard.poll()
+            self.assertEqual((r["pending"],r["unknown"]),([],["job_13","lease_12"]))
+            alias.rename(job)
+            self.assertFalse(guard.poll()["unknown"])
+            job.rename(alias)
+            self.assertTrue(guard.poll()["pending"])
+
+    def test_pressure_races_release_high_and_retry(self):
+        from unittest.mock import patch
+        for exc,reason in ((ValueError(),"allocation-rejected"),(ConnectionRefusedError(),"scheduler-unavailable")):
+            guard,job = self.fixture()
+            with patch.object(policy.time,"monotonic",return_value=100) as now, \
+                    patch.object(policy,"stop_job",side_effect=exc) as stop:
+                guard.lastgrow = 100
+                guard.poll()
+                self.assertTrue((guard.state/"throttle.json").exists())
+                now.return_value = 101
+                self.assertEqual(guard.poll()["reason"],reason)
+                self.assertEqual((job/"memory.high").read_text(),"max")
+                self.assertFalse((guard.state/"throttle.json").exists())
+                self.assertIsNone(guard.throttled)
+                guard.poll()
+                stop.assert_called_once()
+
+    def test_lease_disappears_before_intervention(self):
+        from unittest.mock import patch
+        guard,job = self.fixture()
+        with patch.object(policy.time,"monotonic",return_value=100) as now, \
+                patch.object(policy,"stop_job") as stop:
+            guard.lastgrow = 100
+            guard.poll()
+            now.return_value = 101
+            with patch.object(guard,"valid",side_effect=FileNotFoundError):
+                self.assertEqual(guard.poll()["reason"],"target-disappeared")
+            self.assertEqual((job/"memory.high").read_text(),"max")
+            stop.assert_not_called()
+
+    def test_no_candidate_is_reported_without_event_flood(self):
+        guard,job = self.fixture()
+        (job/"memory.stat").write_text("anon 0\nfile 123\nshmem 123")
+        for _ in range(5):
+            self.assertEqual(guard.poll()["reason"],"no-eligible-anonymous-memory")
+        self.assertEqual(len(json.loads((guard.state/"events.json").read_text())),1)

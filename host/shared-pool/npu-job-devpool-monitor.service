@@ -2,13 +2,17 @@
 Description=Watch NPU Job development memory thresholds and OOM events
 Requires=npu-job-dev-cpuset.service
 After=npu-job-dev-cpuset.service
+StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=15s
+TimeoutStartSec=20s
+TimeoutStopSec=6s
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/npu-job-host/npu-job-devpool monitor
 ExecStopPost=/usr/bin/python3 -I /usr/local/libexec/npu-job-host/npu-job-devpool restore
 Restart=on-failure
-RestartSec=10s
+RestartSec=2s
 UMask=0077
 SyslogIdentifier=npu-job-devpool
 

@@ -80,7 +80,7 @@ systemctl enable --now npu-job-dev-cpuset.service npu-job-devpool-monitor.servic
 
 用 `/usr/local/libexec/npu-job-host/npu-job-devpool check` 核对 `/sys/fs/cgroup/user.slice/` 下的 `memory.max`、`memory.high` 和 `cpuset.cpus.effective`。部分 systemd 版本会接受 AllowedCPUs 但没有设置实际掩码，启动服务会补齐 cpuset 控制器并核验。普通开发会话先交给 logind，在已归组时保留子组。缺少原生会话的入口由 PAM 申请瞬态 scope，验证失败则拒绝开发会话。启动开发服务前也应添加 `require-pool.conf`。
 
-`status` 查看总量，`audit` 检查仍活跃的开发进程和映射 UID。监控每 5 秒读取 `memory.current` 与 `memory.events`，跨过告警值、硬限命中计数或 OOM 计数变化时记录日志。每 15 分钟做归组检查。两次采样之间的短时用量尖峰可能漏报。告警线不施加节流。tmpfs 页面参与计费，已有进程与已分配页面需另行核对。核对 `vm.panic_on_oom=0`，使内存超限时由内核在受限组内回收进程。退出主机预留前放宽限制、恢复自己备份的 PAM 栈和服务覆盖，重新验证 root 与开发用户登录，再撤下模块与资源池服务。
+`status` 查看总量，`audit` 检查仍活跃的开发进程和映射 UID。监控通常每秒读取，达到告警线或进入压力区后每隔约 150 毫秒读取 `memory.current` 与 `memory.events`，跨过告警值、硬限命中计数或 OOM 计数变化时记录日志。每 15 分钟由独立子进程检查归组。主循环完成快照后向 systemd 报告心跳，失去心跳 15 秒触发看门狗。服务失败后 2 秒重试，退出及启动时复核临时限速记录。两次采样之间的短时用量尖峰可能漏报。告警线不施加节流。tmpfs 页面参与计费，已有进程与已分配页面需另行核对。核对 `vm.panic_on_oom=0`，使内存超限时由内核在受限组内回收进程。退出主机预留前放宽限制、恢复自己备份的 PAM 栈和服务覆盖，重新验证 root 与开发用户登录，再撤下模块与资源池服务。
 
 ## 登录提示
 
@@ -93,3 +93,5 @@ systemctl enable --now npu-job-dev-cpuset.service npu-job-devpool-monitor.servic
 将 mode 设为 observe 并重启 npu-job-devpool-monitor.service，核对 /run/npu-job-devpool/memory.json 和 journal。普通登录、用户服务、镜像和真实作业核验通过后，设为 enforce 并重启监控。off 关闭自动处置，开发池上限继续生效。退役前先切换到 off，停止监控，核验 throttle.json 已移除，再成套还原主机侧程序、PAM 模块、配置和服务单元。勿在正在使用的父组直接下调硬上限。
 
 普通文件缓存及等待写回的页不会单独触发终止。临时 memory.high 仅对选中的组生效，退出后按组身份及原值恢复。监控在压力持续时重新核验账户、进程身份和分配轮次。主存压力事件保存在 journal，最近记录另存 events.json。进程树、共享页和锁页内存归属可能不完整。残留 tmpfs 需独立巡检，内核 OOM 仍有可能先发生。
+
+监控双向核对当前分配和作业控制组。出现时间差时，未配对项先列在 memory.json 的 pending，持续 3 秒再列入 unknown。监控不会用未核实的分配作处置目标。目标消失或调度器拒绝时撤销自己的限速并重新采样。压力下没有可核实目标时，检查 reason 和 events.json 的 unresolved 事件。同一原因和目标的重复日志限频。若服务反复失败，检查配置、控制器、分配记录和 journal，不要删除限速记录。

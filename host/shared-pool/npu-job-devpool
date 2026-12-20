@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import pwd
 import re
+import socket
+import subprocess
 import sys
 import time
 
@@ -167,11 +169,22 @@ def sample():
                 panic_on_oom=int(cat(Path("/proc/sys/vm/panic_on_oom"))))
 
 
+def notify(ready):
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        if address.startswith("@"):
+            address = "\0" + address[1:]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(1)
+            sock.sendto(b"READY=1\nWATCHDOG=1" if ready else b"WATCHDOG=1", address)
+
+
 def monitor():
     STATE.mkdir(mode=0o700, exist_ok=True)
     guard = memory.Guard(POOL, STATE, policy, users)
     previous = None
     last = -900
+    audit = None
     while True:
         status = guard.poll()
         row = sample()
@@ -179,10 +192,17 @@ def monitor():
         key = (row["used"] >= WARNING, row["limit_hits"], row["oom_kills"],
                row["limit"], row["panic_on_oom"], row["cpus"])
         periodic = time.monotonic() - last >= 900
-        if periodic:
-            report = placements()
-            if report["pending"] or report["errors"]:
-                print("<4>development placement audit " + json.dumps(report), flush=True)
+        if audit and audit.poll() is not None:
+            if audit.returncode:
+                print("<4>placement audit failed", audit.returncode, flush=True)
+            audit = None
+        if audit and time.monotonic() - last > 90:
+            audit.kill()
+        if periodic and not audit:
+            # One independent process. No pipe or wait on the critical path.
+            audit = subprocess.Popen([sys.executable, "-I", __file__, "audit-periodic"],
+                                     env={k: v for k, v in os.environ.items()
+                                          if k not in ("WATCHDOG_USEC", "WATCHDOG_PID", "NOTIFY_SOCKET")})
             last = time.monotonic()
         if periodic or key != previous:
             alarm = key[0] or key[3] != HARD or key[4] or key[5] != ranges(expected())
@@ -191,13 +211,14 @@ def monitor():
         tmp = STATE / "latest.tmp"
         tmp.write_text(json.dumps(row) + "\n")
         tmp.replace(STATE / "latest.json")
+        notify(previous is None)
         previous = key
         time.sleep(.15 if row["used"] >= WARNING or row["pressure"]!="normal" else 1)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("setup", "audit", "status", "monitor", "cpus", "check"))
+    parser.add_argument("action", choices=("setup", "audit", "audit-periodic", "status", "monitor", "cpus", "check"))
     action = parser.parse_args().action
     if action == "setup":
         setup()
@@ -224,5 +245,8 @@ if __name__ == "__main__":
         print(json.dumps(row, indent=2))
     else:
         report = placements()
-        print(json.dumps(report))
+        if action == "audit":
+            print(json.dumps(report))
+        elif report["pending"] or report["errors"]:
+            print("<4>development placement audit " + json.dumps(report), flush=True)
         sys.exit(int(bool(report["errors"] or report["pending"])))

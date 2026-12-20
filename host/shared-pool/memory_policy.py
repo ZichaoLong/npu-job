@@ -115,6 +115,10 @@ def scan(pool, active, uids, cfg):
             unknown.append(d.name)
         else:
             add(d, j["uid"], cfg["device"] * bin(j["mask"]).count("1"), j)
+    # A live lease can precede its cgroup, or briefly outlive it. Check
+    # both directions, including groups which vanished during sample().
+    seen = {r["job"] for r in rows if r["job"]}
+    unknown.extend(f"lease_{j}" for j in sorted(live.keys() - seen))
     return rows, unknown
 
 
@@ -235,6 +239,8 @@ class Guard:
         self.since = self.until = self.cool = self.lastgrow = 0
         self.last = self.prev_max = self.last_winner = None
         self.throttled = None
+        self.unmatched = {}
+        self.last_skip = None
         self.uid_cache = {}
         self.refresh = 0
         restore(pool, state)
@@ -255,7 +261,10 @@ class Guard:
         page = os.sysconf("SC_PAGE_SIZE")
         limit = str((r["charged"] // page) * page)
         save(self.state/"throttle.json", dict(path=r["path"], inode=r["inode"], limit=limit))
-        control.write_text(limit)
+        # On kernels supporting non-blocking memory.high updates, avoid
+        # performing reclaim on the monitor's own thread.
+        with os.fdopen(os.open(control, os.O_WRONLY | os.O_TRUNC | os.O_NONBLOCK), "w") as stream:
+            stream.write(limit)
         self.throttled, self.until = r["path"], now+2
         self.event("slow", r)
 
@@ -274,6 +283,28 @@ class Guard:
             if settings(policy) != self.cfg or policy["hard_gib"]*GIB != self.hard:
                 return False
         return r["uid"] in self.users()
+
+    def reconcile(self, names, now):
+        self.unmatched = {name: self.unmatched.get(name, now) for name in names}
+        pending = [name for name, start in self.unmatched.items()
+                   if name.startswith(("job_", "lease_")) and now-start < 3]
+        return sorted(set(names) - set(pending)), sorted(pending)
+
+    def skip(self, status, reason, row=None, *, retry=False):
+        if retry:
+            restore(self.pool, self.state)
+            self.throttled = self.last_winner = None
+            self.since = 0
+            self.refresh = 0
+        status["reason"] = reason
+        save(self.state/"memory.json", status)
+        key = (reason, row["inode"] if row else None)
+        now = time.monotonic()
+        if not self.last_skip or self.last_skip[0] != key or now-self.last_skip[1] >= 30:
+            self.event("unresolved", row or dict(uid=0, job=0, charged=status["pool"]["charged"],
+                                                 base=0, extra=0), reason=reason)
+            self.last_skip = key, now
+        return status
 
     def poll(self):
         now = time.monotonic()
@@ -295,6 +326,7 @@ class Guard:
             self.uid_cache = self.users()
             self.refresh = now+10
         rows, unknown = scan(self.pool, self.active, self.uid_cache, cfg)
+        unknown, pending = self.reconcile(unknown, now)
         accounts, candidate = rank(rows)
         if not critical or not candidate or self.last_winner != candidate["inode"]:
             self.last_winner = candidate["inode"] if candidate else None
@@ -303,15 +335,29 @@ class Guard:
             self.since = now
         status = dict(at=time.time(), mode=cfg["mode"], hard=self.hard, pool=pool,
                       pressure="critical" if critical else ("pressure" if hot else "normal"),
-                      accounts=accounts, unknown=unknown, workloads=rows,
+                      accounts=accounts, unknown=unknown, pending=pending, workloads=rows,
                       candidate=candidate["uid"] if candidate and hot else None)
         save(self.state/"memory.json",status)
-        if not candidate or not hot or cfg["mode"] == "off" or now < self.cool:
+        if not hot:
+            self.last_skip = None
+        if hot and not candidate and cfg["mode"] != "off":
+            reason = "unmatched-allocation" if pending or unknown else "no-eligible-anonymous-memory"
+            return self.skip(status, reason, retry=bool(self.throttled))
+        if not hot or cfg["mode"] == "off" or now < self.cool:
             return status
         r = candidate
         if now-self.lastgrow > 1.5 and margin > cfg["critical_margin"]//4:
             return status
-        if cfg["mode"] == "enforce" and not self.throttled and self.valid(r):
+        try:
+            return self.act(r, status, now, critical, margin)
+        except (FileNotFoundError, ProcessLookupError):
+            return self.skip(status, "target-disappeared", r, retry=True)
+
+    def act(self, r, status, now, critical, margin):
+        cfg = self.cfg
+        if cfg["mode"] == "enforce" and not self.throttled:
+            if not self.valid(r):
+                return self.skip(status, "target-changed", r, retry=True)
             self.throttle(r,now)
         if not critical or now-self.since < (0.18 if margin <= cfg["critical_margin"]//4 else 0.5):
             return status
@@ -325,9 +371,20 @@ class Guard:
         fresh = rank(scan(self.pool,self.active,self.uid_cache,cfg)[0])[1]
         if (not fresh or (fresh["inode"],fresh["lease"]) != (r["inode"],r["lease"])
                 or not self.valid(r) or self.hard-sample(self.pool)["charged"] > cfg["critical_margin"]):
-            return status
-        count = stop_job(r) if r["job"] else stop_users(r,subids,targets)
-        self.event("stop" if count else "unresolved",r,count=count)
+            return self.skip(status, "pressure-or-target-changed", r, retry=True)
+        if r["job"]:
+            try:
+                count = stop_job(r)
+            except ValueError:
+                return self.skip(status, "allocation-rejected", r, retry=True)
+            except OSError:
+                return self.skip(status, "scheduler-unavailable", r, retry=True)
+        else:
+            count = stop_users(r,subids,targets)
+        if not count:
+            self.cool = time.monotonic()+2
+            return self.skip(status, "no-verified-process", r, retry=True)
+        self.event("stop",r,count=count)
         restore(self.pool,self.state)
         self.throttled, self.cool, self.since = None, time.monotonic()+2, 0
         return status
