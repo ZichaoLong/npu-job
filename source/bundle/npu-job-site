@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0"}
 OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
 OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 MIGRATION_GATE = "cgroup-v2-" + VERSION

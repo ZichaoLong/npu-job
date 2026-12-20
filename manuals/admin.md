@@ -107,18 +107,18 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1 或 2.2 系列更新
+## 从 2.1.1、2.2 或 2.3 系列更新
 
-先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.3.2 解包目录完成更新。
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.4.0 解包目录完成更新。
 
 ```bash
 ./npu-job-site update-policy
 ./npu-job-site verify
 ```
 
-升级前排空队列，安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
+若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.3.2 更新到 2.4.0 时，安装器只需重启网页，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
 
-回退时先还原站点配置与配套采样服务，在 2.3.2 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+回退时先还原站点配置与配套采样服务，在 2.4.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
 ## 从 2.0.0 或 2.1.0 更新
 
@@ -192,6 +192,27 @@ journalctl --user -u npu-job-containers.service
 - 账户的 `active` 由发布者根据实际用量判断，可在顶层给出 `active_window_seconds` 说明回看秒数。可选的 `quota_state` 支持 `normal`、`unlimited`、`near`、`soft`、`expired`、`hard`、`unset`、`unknown`，`scratch_warning` 为布尔值。缺少这些字段时，网页按上限、用量和期限估算提醒。全站配额提醒按账户去重，独立于搜索和活跃筛选。
 - `times` 可包含 `cpu`、`memory`、`io`、`net`、`devices`、`project`、`scratch`、`nfs`。以这些名称列出首次采样中的 `pending_sources`、失效的 `stale` 和统计不完整的 `partial`。单个账户也可以提供 `partial`。`~` 表示旧值，`*` 表示只统计到部分数据。整体快照超过 10 秒或时间在未来时标旧。
 - 资源标签可见时，网页约每 2.5 秒请求一次 `/api/resources`，三个面板复用同一份快照。服务端在内存合并一秒内的重复请求，202 只保留 150 毫秒，浏览器约 350 毫秒后重试。发布者离线时显示提示，队列和设备仍可独立查看。取消 `resources` 设置并重启网页后即可移除这三个面板。
+
+### 可选的资源列
+
+在 `portal.json` 登记要展示的数值列。以下配置将线程放在 CPU 用量下方，将缓存放在存储页，并在账户缓存使用率达到 85% 时提醒。
+
+```json
+{
+  "resources":"/run/site-resources.sock",
+  "resource_columns":[
+    {"key":"tasks","slot":"cpu","label":"线程","source":"threads","pool":true,"hint":"登录和用户服务合计"},
+    {"key":"cache","slot":"storage","label":"缓存","unit":"MiB","scale":1024,"precision":1,"warn":0.85}
+  ]
+}
+```
+
+发布者在每个账户中发送 `"extras":{"tasks":[5,1000],"cache":[0.25,1]}`。两个数依次表示已用和上限。上限必须为正数。仅在 `extras` 内读取声明的键。标签、提示和单位由管理员配置，快照中的文字不会成为列标题。重启网页生效。缺值显示「—」，排序时排在已知值之后。
+
+- 最多八列。每列须有独立的 `key`（小写字母开头，随后可用小写字母、数字和下划线，总长不超过 31）、`slot`、`label`。最多一列用 `cpu`，其余用 `storage`。标签、单位、提示最长分别为 20、12、128 个可打印字符。
+- `scale` 是显示倍率，默认为 1。`precision` 为 0–3 位小数，默认 0。`warn` 为大于 0 且不超过 1 的比例，默认关闭。`pool:true` 额外显示顶层 `pool.extras` 中同名的已用和上限。
+- `source` 默认沿用 `scratch`，线程用 `threads`。发布者在顶层传 `"extra_sources":{"threads":{"at":1700000000,"partial":false},"guard":null}`。分别记录线程、主存保障采样。与快照时间相比早超过 10 秒或晚超过 1 秒的来源不可用，缺失时主动传 null。来源相互独立。
+- 可选的 `pool` 主存字段为 `used`、`hard`、`pressure`（normal、pressure、critical）、`mode`（off、observe、enforce）。各账户可发 `protected_gib`、`resident_gib`、`extra_gib`，依次为保障、内核计费估算和正超额合计，单位 GiB。进程 PSS 单独显示。勿向公开套接字发布私有记录。
 
 ### 可选的账户显示名
 

@@ -10,6 +10,8 @@
 | 用户入口 | `source/cli.py`、`source/arguments.py`、`source/completion.py`、`source/packaging/npu-job-completion`、`source/web/`、`manuals/user.md`、`host/login/` | `npu-job show JOBID`、HTTP 队列、两种交互终端 |
 | 布局与生命周期 | `source/bundle/`、`source/packaging/`、`host/shared-pool/` | `npu-job-site inventory`、`verify`、隔离退役后的 ACL 与数据库 |
 
+主存保护的主机组件和示例在 `host/shared-pool/`，与安装器管理的作业服务分开升级。改动时执行 `source/tests/memory_cases.py` 所在的全套回归，并依照[验收说明](manuals/verification.md)完成隔离实验。网页扩展列的声明、投影和渲染分别位于 `pages.py`、`resources.py`、`monitor.js`，用 `tools/check-web-resources.js` 验证单个来源失效和数值排序。
+
 在仓库根执行策略回归和固定种子的周回放。周回放输出到指定目录，可更改 `--devices` 比较容量对等待与利用率的影响。
 
 ```bash
