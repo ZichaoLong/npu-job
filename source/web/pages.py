@@ -78,6 +78,38 @@ def trusted_text(path):
     return path.read_text(encoding="utf-8")
 
 
+def resource_columns(raw):
+    """Bounded, numeric usage/limit pairs. No templates, paths or HTML."""
+    if not isinstance(raw, list) or len(raw) > 8:
+        raise ValueError("invalid resource columns")
+    columns = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("invalid column")
+        c = dict(unit="", scale=1, precision=0, hint="", pool=False, warn=None, source="scratch")
+        c.update(item)
+        if (set(c) != {"key","slot","label","unit","scale","precision","hint","pool","warn","source"}
+                or not isinstance(c["key"], str) or not re.fullmatch("[a-z][a-z0-9_]{0,30}", c["key"])
+                or c["key"] in {x["key"] for x in columns}
+                or c["slot"] not in ("storage","cpu")
+                or (c["slot"] == "cpu" and any(x["slot"] == "cpu" for x in columns))
+                or c["source"] not in ("scratch","threads")
+                or type(c["pool"]) is not bool
+                or type(c["precision"]) is not int or not 0 <= c["precision"] <= 3
+                or type(c["scale"]) not in (int,float) or not 0 < c["scale"] <= 2**30
+                or (c["warn"] is not None and
+                    (type(c["warn"]) not in (int,float) or not 0 < c["warn"] <= 1))):
+            raise ValueError("invalid column options")
+        for key, limit in (("unit",12),("label",20),("hint",128)):
+            v = c[key]
+            if not isinstance(v,str) or len(v)>limit or not v.isprintable() or "<" in v or ">" in v:
+                raise ValueError("invalid column text")
+        if not c["label"].strip():
+            raise ValueError("empty column name")
+        columns.append(c)
+    return columns
+
+
 class Pages:
     def __init__(self, directory=Path("/etc/npu-job/web.d"), read=trusted_text):
         config = directory.parent / "portal.json"
@@ -85,6 +117,7 @@ class Pages:
         self.images = (directory.parent / "containers.json").is_file()
         self.metrics = None
         self.display_name_label = None
+        self.columns = []
         self.hosts = []
         if config.exists():
             try:
@@ -93,7 +126,7 @@ class Pages:
                 images, metrics = opts.get("images", self.images), opts.get("resources")
                 label = opts.get("display_name_label")
                 if (
-                    set(opts) - {"title", "links", "images", "resources", "display_name_label"}
+                    set(opts) - {"title", "links", "images", "resources", "display_name_label", "resource_columns"}
                     or not isinstance(title, str)
                     or not 1 <= len(title.strip()) <= 40
                     or type(images) is not bool
@@ -108,6 +141,8 @@ class Pages:
                 self.title, self.hosts = escape(title), hosts
                 self.images, self.metrics = images, metrics
                 self.display_name_label = label.strip() if label and metrics else None
+                if metrics:
+                    self.columns = resource_columns(opts.get("resource_columns", []))
             except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as err:
                 print(f"Ignoring invalid portal settings: {err}", file=sys.stderr)
         self.entries = {}

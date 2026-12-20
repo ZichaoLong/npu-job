@@ -35,12 +35,56 @@ def sources(values):
     return [k for k in SOURCES if k in values] if isinstance(values, list) else []
 
 
-def project(data, display_name_label=None):
+def source_status(data, columns):
+    raw = data.get("extra_sources")
+    names = {c["source"] for c in columns} - {"scratch"}
+    if isinstance(raw, dict) and "guard" in raw:
+        names.add("guard")
+    status = {}
+    for key in sorted(names):
+        stamp = raw.get(key) if isinstance(raw,dict) else None
+        status[key] = None
+        if not isinstance(stamp,dict):
+            continue
+        try:
+            at = number(stamp.get("at"))
+            # Subsystems can finish sampling just after a frame starts.
+            if at and -1 <= data["at"]-at <= 10:
+                status[key] = dict(at=at, partial=stamp.get("partial") is True)
+        except (ValueError,TypeError,OverflowError):
+            pass
+    return status
+
+
+def pairs(row, columns, status, pool=False):
+    """Never look up a configured key in the account's top-level fields."""
+    raw = row.get("extras")
+    result = {}
+    for c in columns:
+        if pool and not c["pool"] or status.get(c["source"], True) is None:
+            continue
+        pair = raw.get(c["key"]) if isinstance(raw, dict) else None
+        if not isinstance(pair, list) or len(pair) != 2:
+            continue
+        try:
+            used, cap = map(number, pair)
+            if used is not None and cap and math.isfinite(max(used,cap)*c["scale"]):
+                result[c["key"]] = [used,cap]
+        except (ValueError,OverflowError):
+            pass
+    return result
+
+
+def project(data, display_name_label=None, columns=()):
     """Allow only public columns, even when the publisher has extra fields."""
     if data == {"version": 1, "pending": True}:
         return {"pending": True}
     if type(data["version"]) is not int or data["version"] != 1 or len(data["accounts"]) > 10000:
         raise ValueError("invalid feed")
+    if not number(data["at"]):
+        raise ValueError("missing timestamp")
+    status = source_status(data, columns)
+    guard = status.get("guard", True) is not None
     rows = []
     for r in data["accounts"]:
         row = {k: number(r.get(k)) for k in FIELDS}
@@ -50,8 +94,13 @@ def project(data, display_name_label=None):
             devices=[number(d) for d in r["devices"]] if r.get("devices") is not None else None,
         )
         for k in ("protected_gib", "extra_gib", "resident_gib"):
-            if k in r:
-                row[k] = number(r[k])
+            if guard and k in r:
+                try:
+                    row[k] = number(r[k])
+                except (ValueError,OverflowError):
+                    pass
+        if columns:
+            row["extras"] = pairs(r, columns, status)
         if r.get("quota_state") in QUOTA_STATES:
             row["quota_state"] = r["quota_state"]
         if type(r.get("scratch_warning")) is bool:
@@ -64,8 +113,6 @@ def project(data, display_name_label=None):
             if isinstance(value, str) and value.isprintable() and 1 <= len(value.strip()) <= 64:
                 row["display_name"] = value.strip()
         rows.append(row)
-    if not number(data["at"]):
-        raise ValueError("missing timestamp")
     result = dict(
         at=data["at"],
         accounts=rows,
@@ -80,10 +127,24 @@ def project(data, display_name_label=None):
         ],
     )
     mem = data.get("pool")
-    if (isinstance(mem,dict) and mem.get("pressure") in ("normal","pressure","critical")
+    if not isinstance(mem,dict):
+        mem = {}
+    pool = {}
+    if (guard and mem.get("pressure") in ("normal","pressure","critical")
             and mem.get("mode") in ("observe","enforce","off")):
-        result["pool"] = dict(pressure=mem["pressure"],mode=mem["mode"],
-                              used=number(mem["used"]),hard=number(mem["hard"]))
+        try:
+            used, hard = number(mem.get("used")), number(mem.get("hard"))
+            if used is not None and hard:
+                pool.update(pressure=mem["pressure"],mode=mem["mode"],used=used,hard=hard)
+        except (ValueError,OverflowError):
+            pass
+    if status:
+        result["extra_sources"] = status
+    if columns:
+        result["resource_columns"] = columns
+        pool["extras"] = pairs(mem, columns, status, pool=True)
+    if pool:
+        result["pool"] = pool
     if display_name_label:
         result["display_name_label"] = display_name_label
     window = data.get("active_window_seconds")
@@ -92,11 +153,11 @@ def project(data, display_name_label=None):
     return result
 
 
-def resource_snapshot(path, display_name_label=None):
+def resource_snapshot(path, display_name_label=None, columns=()):
     # Bound waits and client fan-out. The web service never accepts a path
     # or a command from a request, and cannot access the private collector.
     with _lock:
-        key = (path, display_name_label)
+        key = (path, display_name_label, json.dumps(columns, sort_keys=True))
         cache = _cached.get(key)
         if cache and time.monotonic() < cache[0]:
             if cache[1] is None:
@@ -116,7 +177,7 @@ def resource_snapshot(path, display_name_label=None):
                 line = stream.readline(1024 * 1024)
         if not line.endswith(b"\n"):
             raise ValueError("invalid resource frame")
-        result = project(json.loads(line), display_name_label)
+        result = project(json.loads(line), display_name_label, columns)
         # A pending response should not delay a newly arrived first sample.
         _cached[key] = (time.monotonic() + (0.15 if result.get("pending") else 1), result)
         return result

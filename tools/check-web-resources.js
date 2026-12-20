@@ -21,7 +21,17 @@ async page => {
             const at = Date.now()/1000;
             const feed = {at, times:{cpu:at, memory:at, io:at, devices:at-80}, accounts,
                 stale:['devices','net'], pending_sources:['net'], active_window_seconds:10};
-            if (enabled) feed.display_name_label = '团队';
+            if (enabled) {
+                feed.display_name_label = '团队';
+                feed.resource_columns = [
+                    {key:'tasks',slot:'cpu',label:'线程',precision:0,scale:1,unit:'',source:'threads',pool:true},
+                    {key:'tmp',slot:'storage',label:'缓存',precision:1,scale:1024,unit:'MiB',source:'scratch',warn:.85}
+                ];
+                feed.pool = {extras:{tasks:[6,90]}};
+                feed.extra_sources = {guard:null,threads:{at}};
+                accounts[0].extras = {tasks:[3,20],tmp:[.25,1]};
+                accounts[1].extras = {tasks:[0,20],tmp:[.92,1]};
+            }
             else feed.accounts = accounts.map(({name,cpu}) => ({name,cpu}));
             return route.fulfill({json:feed});
         });
@@ -75,6 +85,16 @@ async page => {
             });
             check(valid, 'Layout or sort at ' + width + 'px');
         }
+        check((await stamp.innerText()).includes('主存保障 暂不可用') &&
+            (await stamp.innerText()).includes('线程 6 / 90'), 'Independent pool source');
+        check((await rows.first().innerText()).includes('线程 0 / 20'), 'Zero count');
+        await tab.locator('#panels a[href="#storage"]').click();
+        await tab.getByRole('button',{name:'缓存 MiB'}).click();
+        check((await rows.first().innerText()).includes('bob') &&
+            (await rows.first().locator('.warning').allTextContents()).includes('942.1 / 1024.0'),
+            'Numeric storage sort, units and alert');
+        check((await rows.nth(1).innerText()).includes('256.0 / 1024.0'), 'Sorted before missing');
+        await tab.locator('#panels a[href="#accounts"]').click();
         mode = 'down';
         await tab.waitForFunction(() => document.getElementById('sample-time').textContent.includes('上次快照'));
         check(await rows.count() === 4, 'Last good frame on failure');

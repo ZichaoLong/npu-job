@@ -82,6 +82,19 @@ class Navigation(unittest.TestCase):
             self.assertFalse(p.images)
             self.assertIn("/more/", dict(p.tabs()))
 
+    def test_declared_columns_are_bounded_and_isolated(self):
+        base = dict(key="quota", slot="storage", label="Space")
+        opts = dict(resources="/run/example.sock")
+        self.assertEqual(self.options(**opts,resource_columns=[base]).columns[0]["precision"],0)
+        for items in ([base,base], [dict(base,key="../file")], [dict(base,unit="<b>")],
+                      [dict(base,precision=5)], [dict(base,source="raw")], [dict(base,warn=True)],
+                      [dict(base,scale=-1)], [dict(base,html="bad")], [dict(base,pool=1)],
+                      [dict(base,slot="cpu"),dict(base,slot="cpu",key="other")]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                p = self.options(**opts,resource_columns=items)
+            self.assertEqual(p.columns,[])
+            self.assertEqual(p.metrics,opts["resources"])
+
     def test_external_links_are_opt_in(self):
         link = '<a href="https://docs.example.org/download/v1.0">docs</a>'
         (self.root / "index.html").write_text(link)
@@ -117,6 +130,29 @@ class ResourceFeed(unittest.TestCase):
         for bad in (None, False, 8, [], {}, "  ", "x" * 65, "a\tb", "a\u202eb"):
             result = project(dict(data, accounts=[dict(row, display_name=bad)]), "Team")
             self.assertEqual(result["accounts"], private["accounts"])
+
+    def test_metrics_and_source_loss_are_independent(self):
+        from web.pages import resource_columns
+        cols = resource_columns([dict(key="jobs",slot="cpu",label="Work",source="threads",pool=True),
+                                 dict(key="disk",slot="storage",label="Disk",warn=.8,scale=1024)])
+        entry = dict(name="user",uid=1000,protected_gib=8,extras=dict(jobs=[0,5],disk=[.5,2],raw=[1,2]))
+        pool = dict(mode="enforce",pressure="normal",used=20,hard=200,extras=dict(jobs=[1,50],disk=[8,90]))
+        sources = dict(guard=None,threads=dict(at=91,partial=True,identity="private"),diagnostics="private")
+        data = dict(at=100,version=1,accounts=[entry],extra_sources=sources,pool=pool)
+        self.assertNotIn("extras",project(data)["accounts"][0])
+        visible = project(data,columns=cols)
+        self.assertEqual(visible["pool"],dict(extras=dict(jobs=[1,50])))
+        self.assertNotIn("protected_gib",visible["accounts"][0])
+        self.assertEqual(visible["accounts"][0]["extras"],dict(jobs=[0,5],disk=[.5,2]))
+        self.assertNotIn("private",json.dumps(visible))
+        sources.update(guard=dict(at=99),threads=dict(at=89))
+        visible = project(data,columns=cols)
+        self.assertEqual(visible["pool"]["hard"],200)
+        self.assertEqual(visible["accounts"][0]["protected_gib"],8)
+        self.assertEqual(visible["accounts"][0]["extras"],dict(disk=[.5,2]))
+        for bad in ([True,2],[None,3],[-1,80],[2,0],[1],["id",30],[float("inf"),5],{},None):
+            entry["extras"]["disk"] = bad
+            self.assertFalse(project(data,columns=cols)["accounts"][0]["extras"])
 
     def test_snapshot_cache_separates_display_name_settings(self):
         sock = MagicMock()

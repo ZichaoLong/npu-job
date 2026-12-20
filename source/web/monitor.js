@@ -269,7 +269,15 @@
     return { text, warning, scratch, category: labels[state] };
   }
 
-  function showNotices(rows, info, windowSeconds) {
+  const high = (v, c) => {
+    const pair = v.extras?.[c.key];
+    return c.warn && pair && pair[0] >= c.warn * pair[1];
+  };
+  const quantity = (pair, c) => pair
+    ? pair.map(n => fmt(n * c.scale, c.precision)).join(' / ')
+    : '—';
+
+  function showNotices(rows, info, windowSeconds, columns) {
     const active = rows.filter(v => v.active).length;
     set('active-count', rows.length ? active + '/' + rows.length : '');
     byId('filter-active').title = windowSeconds
@@ -284,7 +292,9 @@
       const q = info.get(v);
       if (q.warning) add(q.category, v.name);
       if (q.scratch) add('临时空间接近或达到上限', v.name);
-      if (q.warning || q.scratch) count++;
+      const exceeded = columns.filter(c => high(v, c));
+      for (const c of exceeded) add(c.label + '用量达到 ' + fmt(c.warn * 100, 0) + '%', v.name);
+      if (q.warning || q.scratch || exceeded.length) count++;
     }
     byId('quota-notices').hidden = !count;
     set('quota-summary', '全站配额提醒 · ' + count + ' 户');
@@ -296,6 +306,9 @@
   function accountRows(term) {
     const r = resources;
     const label = r?.display_name_label;
+    const columns = r?.resource_columns || [];
+    const storage = columns.filter(c => c.slot === 'storage');
+    const cpu = columns.find(c => c.slot === 'cpu');
     searchHint(label ? '查找账户或' + label : '查找账户');
     const separate = !!label && panel === 'accounts' && !compact.matches;
     if (separate !== nameColumn) {
@@ -337,18 +350,32 @@
           (k !== 'cpu' || issues.includes(k)) && (k !== 'devices' || r.times[k] || issues.includes(k))
         ).map(stamp).join(' · ') : old ? '' : '首次采样中'),
     );
-    if (panel === 'accounts' && r?.pool) {
+    if (panel === 'accounts' && r?.pool?.pressure) {
       const m = r.pool;
       const level = {normal:'正常', pressure:'紧张', critical:'严重'}[m.pressure];
       byId('sample-time').append(' · 开发池 ' + fmt(m.used) + ' / ' + fmt(m.hard) +
         ' GiB · 压力' + level + (m.mode === 'observe' ? '（观察）' : ''));
+    }
+    if (panel === 'accounts') {
+      for (const c of columns.filter(c => c.pool)) {
+        const pair = r.pool?.extras?.[c.key];
+        if (pair) byId('sample-time').append(' · 开发池' + c.label + ' ' + quantity(pair, c) + c.unit);
+      }
+    }
+    for (const [source, state] of Object.entries(r?.extra_sources || {})) {
+      if (state && !state.partial) continue;
+      const name = source === 'guard' ? '主存保障' : '线程';
+      if (panel === 'accounts' || (panel === 'storage' && storage.some(c => c.source === source))) {
+        byId('sample-time').append(' · ' + name + (state ? ' 部分' : ' 暂不可用'));
+        issues.push(source);
+      }
     }
     byId('sample-time').classList.toggle('warning', !!(old || issues.length));
     const data = [],
       active = byId('active-only').checked;
     const rows = r?.accounts || [];
     const quotas = new Map(rows.map(v => [v, quotaInfo(v, r.times.project || r.at)]));
-    showNotices(rows, quotas, r?.active_window_seconds);
+    showNotices(rows, quotas, r?.active_window_seconds, columns);
     let labels = [];
     if (panel === 'accounts') labels = ['账户', 'CPU 核', '内存 GiB', 'NPU 设备', '读', '写', '网收', '网发'];
     if (panel === 'storage')
@@ -361,11 +388,13 @@
         '临时 GiB',
         '临时上限',
         '临时剩余',
+        ...storage.map(c => (c.label + ' ' + c.unit).trim()),
         'NFS GiB',
       ];
     if (panel === 'network')
       labels = ['账户', '公网接收', '公网发送', '内网接收', '内网发送', '总接收', '总发送'];
     if (nameColumn) labels.splice(1, 0, label);
+    if (order >= labels.length) { order = 0; desc = false; }
     for (const v of rows) {
       const display = label ? v.display_name : null;
       if (active && !v.active) continue;
@@ -390,6 +419,15 @@
           mark('devices', v.devices?.join(', ') || (v.devices && !bad.includes('devices') ? '—' : '?')),
           ...key.slice(4).map((n, i) => mark(i < 2 ? 'io' : 'net', fmt(n, 2))),
         ];
+        if (cpu) {
+          const content = textNode('span', view[1]);
+          const sub = textNode('small', cpu.label + ' ' + quantity(v.extras?.[cpu.key], cpu) + cpu.unit);
+          sub.className = 'pool-detail';
+          if (high(v, cpu)) sub.classList.add('warning');
+          content.title = cpu.hint;
+          content.append(sub);
+          view[1] = content;
+        }
         if (v.protected_gib != null) {
           const memory = textNode('span', view[2]);
           const sub = textNode('small', '保 ' + fmt(v.protected_gib) + ' · 超 ' + fmt(v.extra_gib));
@@ -417,7 +455,16 @@
         const when = v.deadline;
         if (quota.warning) warn.push(4);
         if (quota.scratch) warn.push(5, 7);
-        key = [v.name, v.project, v.soft, v.hard, when || null, v.scratch, v.limit, remain, v.nfs];
+        key = [v.name, v.project, v.soft, v.hard, when || null, v.scratch, v.limit, remain];
+        const usage = storage.map(c => {
+          const pair = v.extras?.[c.key];
+          if (high(v, c)) warn.push(key.length);
+          key.push(pair?.[0]);
+          const node = textNode('span', mark(c.source, quantity(pair, c)));
+          node.title = c.hint;
+          return node;
+        });
+        key.push(v.nfs);
         view = [
           v.name,
           mark('project', fmt(v.project)),
@@ -427,6 +474,7 @@
           mark('scratch', fmt(v.scratch, 2)),
           mark('scratch', fmt(v.limit, 0)),
           mark('scratch', fmt(remain, 2)),
+          ...usage,
           mark('nfs', fmt(v.nfs)),
         ];
       } else {
@@ -468,7 +516,8 @@
         ? 'CPU 按逻辑核，内存按 PSS，读写与网络按 MB/s。点列名排序。'
         : panel === 'network'
           ? '单位 MB/s。账户统计为可归属的 TCP 流量估计，短连接和其他协议可能未计入。整机网卡包含其他流量。'
-          : '单位 GiB。临时剩余按个人额度计算，实际可用量还受共享临时盘剩余空间限制。NFS 读取已有快照。'),
+          : (storage.length ? '扩展列按列名单位显示已用 / 上限。' : '单位 GiB。') +
+            '临时剩余按个人额度计算，实际可用量还受共享临时盘剩余空间限制。NFS 读取已有快照。'),
     );
   }
 
