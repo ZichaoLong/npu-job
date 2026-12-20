@@ -55,6 +55,7 @@ cd host/shared-pool
 install -d /etc/npu-job-host /usr/local/libexec/npu-job-host /etc/systemd/system/user.slice.d
 install -m 0644 pool.json /etc/npu-job-host/pool.json
 vi /etc/npu-job-host/pool.json
+install -m 0644 memory_policy.py /usr/local/libexec/npu-job-host/
 install -m 0755 npu-job-devpool /usr/local/libexec/npu-job-host/
 install -m 0644 npu-job-dev-cpuset.service npu-job-devpool-monitor.service /etc/systemd/system/
 hard=$(python3 -c 'import json; print(int(json.load(open("/etc/npu-job-host/pool.json"))["hard_gib"]))')
@@ -84,3 +85,11 @@ systemctl enable --now npu-job-dev-cpuset.service npu-job-devpool-monitor.servic
 ## 登录提示
 
 在 SSH 登录 shell 和编辑器交互终端实际加载的启动文件中引用[提示脚本](../host/login/npu-job-notice.sh)。脚本从站点配置读取网页端口，展示提交、队列及 SSH 或 VS Code 端口转发方法。每个交互 shell 显示一次。
+
+## 主存公平管理
+
+可选组件随 host/shared-pool 发行，由主机管理员安装。先升级作业系统再更新监控。旧版 pool.json 省略 memory_policy 时默认关闭。按样例指定 account_gib、device_gib、pressure_margin_gib 和 critical_margin_gib。两个余量对应高压和严重压力，两者应小于池上限，前者大于后者。启动前核对新开户后的基础额度总和。需要统一层级、memory 控制器、pidfd、Python 3.9 或以上和可信的本地分配记录。
+
+将 mode 设为 observe 并重启 npu-job-devpool-monitor.service，核对 /run/npu-job-devpool/memory.json 和 journal。普通登录、用户服务、镜像和真实作业核验通过后，设为 enforce 并重启监控。off 关闭自动处置，开发池上限继续生效。退役前先切换到 off，停止监控，核验 throttle.json 已移除，再成套还原主机侧程序、PAM 模块、配置和服务单元。勿在正在使用的父组直接下调硬上限。
+
+普通文件缓存及等待写回的页不会单独触发终止。临时 memory.high 仅对选中的组生效，退出后按组身份及原值恢复。监控在压力持续时重新核验账户、进程身份和分配轮次。主存压力事件保存在 journal，最近记录另存 events.json。进程树、共享页和锁页内存归属可能不完整。残留 tmpfs 需独立巡检，内核 OOM 仍有可能先发生。

@@ -236,3 +236,5 @@ code{font-family:var(--mono)}
   .snippet pre,.site-grid .snippet pre{padding:4px 10px 12px}
   .snippet pre code{font-size:12px}
 }
+
+#readings .pool-detail{display:block;font-size:.8em;font-weight:400;white-space:nowrap;opacity:.82}

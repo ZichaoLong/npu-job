@@ -107,18 +107,18 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1、2.2.0 或 2.2.1 更新
+## 从 2.1.1 或 2.2 系列更新
 
-先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.2.2 解包目录完成更新。
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.3.0 解包目录完成更新。
 
 ```bash
 ./npu-job-site update-policy
 ./npu-job-site verify
 ```
 
-从标准 2.2.0 或 2.2.1 更新会替换网页和命令共用的状态读取模块与网页文件。从标准 2.1.1 更新还会升级用户文档、命令帮助和硬件采样。安装器重启网页，硬件采样在下一轮自动切换。调度器、看门狗、Slurm 和原生 RPM 保持运行。升级后检查网页，计算后端另查 `npu-job admin audit` 和计时器。手工改过受管文件时先核对差异。
+升级前排空队列，安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
 
-回退时先还原站点配置与配套采样服务，在 2.2.2 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+回退时先还原站点配置与配套采样服务，在 2.3.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
 ## 从 2.0.0 或 2.1.0 更新
 

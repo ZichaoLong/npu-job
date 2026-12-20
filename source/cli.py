@@ -221,6 +221,21 @@ def main():
         view=snapshot()
         j=next((x for x in view["jobs"] if x["key"]==args.job),None)
         container = containers.lookup(args.job) if not j or j["uid"] == os.getuid() else None
+        if not j:
+            try:
+                with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as control:
+                    control.settimeout(3)
+                    control.connect("/run/npu-job-scheduler/control.sock")
+                    control.sendall(f"memory-info {args.job}".encode())
+                    reason=json.loads(control.recv(1024))
+            except (OSError,ValueError):
+                reason={}
+            if reason:
+                if args.json:
+                    print(json.dumps(dict(key=args.job,state="archived",container=container,
+                                          reason="memory_pressure",memory=reason),indent=2))
+                    return
+                print(f'共享主存不足，作业已终止 · 占用约 {reason["used_mib"]} MiB · 保障 {reason["base_mib"]} MiB',flush=True)
         if container and args.json:
             print(json.dumps({**(j or {"key": args.job, "state": "archived"}), "container": container},
                              ensure_ascii=False, indent=2))

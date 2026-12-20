@@ -4,5 +4,12 @@
     32
   ],
   "hard_gib": 192,
-  "warning_gib": 176
+  "warning_gib": 176,
+  "memory_policy": {
+    "mode": "off",
+    "account_gib": 8,
+    "device_gib": 64,
+    "pressure_margin_gib": 64,
+    "critical_margin_gib": 32
+  }
 }

@@ -49,6 +49,9 @@ def project(data, display_name_label=None):
             active=r.get("active") is True,
             devices=[number(d) for d in r["devices"]] if r.get("devices") is not None else None,
         )
+        for k in ("protected_gib", "extra_gib", "resident_gib"):
+            if k in r:
+                row[k] = number(r[k])
         if r.get("quota_state") in QUOTA_STATES:
             row["quota_state"] = r["quota_state"]
         if type(r.get("scratch_warning")) is bool:
@@ -76,6 +79,11 @@ def project(data, display_name_label=None):
             for v in data.get("volumes", [])
         ],
     )
+    mem = data.get("pool")
+    if (isinstance(mem,dict) and mem.get("pressure") in ("normal","pressure","critical")
+            and mem.get("mode") in ("observe","enforce","off")):
+        result["pool"] = dict(pressure=mem["pressure"],mode=mem["mode"],
+                              used=number(mem["used"]),hard=number(mem["hard"]))
     if display_name_label:
         result["display_name_label"] = display_name_label
     window = data.get("active_window_seconds")

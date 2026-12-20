@@ -10,6 +10,13 @@ import re
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import memory_policy as memory
+
+if __name__ == "__main__" and sys.argv[1:] == ["restore"]:
+    memory.restore(Path("/sys/fs/cgroup/user.slice"),Path("/run/npu-job-devpool"))
+    sys.exit(0)
+
 GIB = 1024 ** 3
 policy = json.loads(Path("/etc/npu-job-host/pool.json").read_text())
 if (any(type(policy[k]) is not int for k in ("hard_gib", "warning_gib"))
@@ -57,6 +64,23 @@ def dev_ids():
             mapped.append(range(start, start + size))
     return set(members.values()), mapped
 
+def users():
+    ids, _ = dev_ids()
+    result = {uid: [] for uid in ids if uid}
+    if Path("/etc/subuid").is_file():
+        for entry in Path("/etc/subuid").read_text().splitlines():
+            if entry.count(":") != 2:
+                continue
+            name, start, count = entry.split(":")
+            try:
+                uid = pwd.getpwnam(name).pw_uid
+            except KeyError:
+                continue
+            if uid in result:
+                result[uid].append(range(int(start),int(start)+int(count)))
+    return result
+
+
 def expected():
     online = numbers(cat(ROOT / "cpuset.cpus.effective"))
     if not RESERVED or not RESERVED < online:
@@ -65,6 +89,7 @@ def expected():
 
 
 def check():
+    memory.settings(policy)
     if not re.fullmatch("0::/.*", cat(Path("/proc/self/cgroup"))):
         raise RuntimeError("unified cgroup v2 is required")
     if numbers(cat(POOL / "cpuset.cpus.effective")) != expected():
@@ -144,10 +169,13 @@ def sample():
 
 def monitor():
     STATE.mkdir(mode=0o700, exist_ok=True)
+    guard = memory.Guard(POOL, STATE, policy, users)
     previous = None
     last = -900
     while True:
+        status = guard.poll()
         row = sample()
+        row.update(pressure=status["pressure"],mode=status["mode"])
         key = (row["used"] >= WARNING, row["limit_hits"], row["oom_kills"],
                row["limit"], row["panic_on_oom"], row["cpus"])
         periodic = time.monotonic() - last >= 900
@@ -164,7 +192,7 @@ def monitor():
         tmp.write_text(json.dumps(row) + "\n")
         tmp.replace(STATE / "latest.json")
         previous = key
-        time.sleep(5)
+        time.sleep(.15 if row["used"] >= WARNING or row["pressure"]!="normal" else 1)
 
 
 if __name__ == "__main__":
@@ -180,7 +208,9 @@ if __name__ == "__main__":
     elif action == "monitor":
         monitor()
     elif action == "status":
+        status = guard.poll()
         row = sample()
+        row.update(pressure=status["pressure"],mode=status["mode"])
         for key in ("used", "limit", "warning", "mem_available"):
             row[key + "_gib"] = round(row[key] / GIB, 2)
         row["cpu_count"] = len(numbers(row["cpus"]))

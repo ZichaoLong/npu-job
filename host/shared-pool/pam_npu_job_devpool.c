@@ -1,6 +1,7 @@
 /* Verify a developer's existing scope or allocate one for non-logind PAM
  * callers such as runuser. Never migrate processes between user subtrees. */
 #include <stdio.h>
+#include <pwd.h>
 #include <string.h>
 #include <syslog.h>
 #include <sys/types.h>
@@ -26,7 +27,14 @@ static int in_pool(void) {
     return !strncmp(current, "0::/user.slice/", strlen("0::/user.slice/"));
 }
 
-static int scope(void) {
+static int scope(pam_handle_t *pamh) {
+    const char *name = NULL;
+    if (pam_get_user(pamh, &name, NULL) != PAM_SUCCESS || !name) return -1;
+    struct passwd pw, *result_pw = NULL;
+    char buf[16384], slice[80];
+    if (getpwnam_r(name, &pw, buf, sizeof(buf), &result_pw) || !result_pw || !pw.pw_uid)
+        return -1;
+    snprintf(slice, sizeof(slice), "user-%u.slice", (unsigned)pw.pw_uid);
     sd_bus *bus = NULL;
     sd_bus_error error = SD_BUS_ERROR_NULL;
     char unit[80];
@@ -40,7 +48,7 @@ static int scope(void) {
         result = sd_bus_call_method(bus, "org.freedesktop.systemd1",
             "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
             "StartTransientUnit", &error, NULL, "ssa(sv)a(sa(sv))", unit, "fail",
-            2, "Slice", "s", "user.slice", "PIDs", "au", 1, (unsigned)getpid(), 0);
+            2, "Slice", "s", slice, "PIDs", "au", 1, (unsigned)getpid(), 0);
     sd_bus_error_free(&error);
     sd_bus_unref(bus);
     if (result < 0) return -1;
@@ -62,7 +70,7 @@ PAM_EXTERN int pam_sm_open_session(pam_handle_t *pamh, int flags, int argc, cons
     *limit++ = 0;
     if (strcmp(cpu, expected) || strcmp(limit, memory)) goto reject;
     int state = in_pool();
-    if (state < 0 || (!state && scope())) goto reject;
+    if (state < 0 || (!state && scope(pamh))) goto reject;
     return PAM_SUCCESS;
 reject:
     pam_syslog(pamh, LOG_ERR, "development cgroup unavailable or unverified");

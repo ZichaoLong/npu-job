@@ -337,6 +337,12 @@
           (k !== 'cpu' || issues.includes(k)) && (k !== 'devices' || r.times[k] || issues.includes(k))
         ).map(stamp).join(' · ') : old ? '' : '首次采样中'),
     );
+    if (panel === 'accounts' && r?.pool) {
+      const m = r.pool;
+      const level = {normal:'正常', pressure:'紧张', critical:'严重'}[m.pressure];
+      byId('sample-time').append(' · 开发池 ' + fmt(m.used) + ' / ' + fmt(m.hard) +
+        ' GiB · 压力' + level + (m.mode === 'observe' ? '（观察）' : ''));
+    }
     byId('sample-time').classList.toggle('warning', !!(old || issues.length));
     const data = [],
       active = byId('active-only').checked;
@@ -384,6 +390,14 @@
           mark('devices', v.devices?.join(', ') || (v.devices && !bad.includes('devices') ? '—' : '?')),
           ...key.slice(4).map((n, i) => mark(i < 2 ? 'io' : 'net', fmt(n, 2))),
         ];
+        if (v.protected_gib != null) {
+          const memory = textNode('span', view[2]);
+          const sub = textNode('small', '保 ' + fmt(v.protected_gib) + ' · 超 ' + fmt(v.extra_gib));
+          sub.className = 'pool-detail';
+          memory.title = '首行为进程 PSS。保障按作业与作业外分别计算，超额按匿名与共享内存估算。可借用空闲容量。';
+          memory.append(sub);
+          view[2] = memory;
+        }
         if (label) {
           const caption = textNode(nameColumn ? 'span' : 'small', display ?? '—');
           caption.className = 'display-name';

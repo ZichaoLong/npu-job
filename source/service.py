@@ -58,6 +58,7 @@ class Service:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS event (seq INTEGER PRIMARY KEY, at REAL, kind TEXT, job TEXT, data TEXT)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS job_outcomes ON event(job,seq) WHERE kind IN ('memory_stop','start')")
         saved=self.db.execute("SELECT data FROM state WHERE id=1").fetchone()
         self.p=Policy.load(json.loads(saved[0])) if saved else Policy(time.time())
         self.events=[]
@@ -75,6 +76,29 @@ class Service:
         self.sock.listen(12)
         self.sock.setblocking(False)
 
+    def pressure_stop(self, action, native):
+        _, gen, attempt, sluid, uid, mask, used, base, deadline = action.split("/")
+        j = next((x for x in self.p.running() if str(x.native) == native), None)
+        if (j is None or j.state != "running" or j.reason or
+                (j.restarts, j.attempt, j.uid, j.mask) != tuple(map(int,(gen,attempt,uid,mask)))):
+            raise ValueError("stale memory request")
+        # Serialize with Prolog and the final allocation release. Never act on
+        # a JobID alone. Record a terminal cancel before signalling user tasks.
+        with (node.NODE/"allocation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ident = node.stamp(j.native, j.restarts)
+            item = json.loads((node.NODE/"active"/ident).read_text())
+            if ((item["uid"],item["mask"],item["attempt"],item["sluid"],item["boot"]) !=
+                    (j.uid,j.mask,j.attempt,sluid,node.boot()) or (node.NODE/"released"/ident).exists()
+                    or time.monotonic() > int(deadline) or int(used) < int(base)):
+                raise ValueError("allocation has changed")
+            j.reason = "cancel"
+            self.log("memory_stop",j,uid=j.uid,used_mib=int(used),base_mib=int(base),
+                     native=j.native,gen=j.restarts,sluid=sluid)
+            self.save()
+            node.terminate(item)
+        cmd("scancel",j.key)
+
     def controls(self):
         for _ in range(12):
             try:
@@ -86,6 +110,17 @@ class Service:
                 try:
                     pid,uid,_=struct.unpack("3i",connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                     action,key=connection.recv(128).decode("ascii").split()
+                    if action.startswith("pressure/") and uid == 0:
+                        self.pressure_stop(action,key)
+                        connection.send(b"OK")
+                        continue
+                    if action == "memory-info":
+                        row = self.db.execute("SELECT kind, data FROM event WHERE job=? AND kind IN ('memory_stop','start') ORDER BY seq DESC LIMIT 1", (key,)).fetchone()
+                        data = json.loads(row[1]) if row and row[0]=="memory_stop" else {}
+                        if uid not in (0,data.get("uid")):
+                            data = {}
+                        connection.send(json.dumps(data).encode())
+                        continue
                     j=self.p.jobs.get(key)
                     if j is None:
                         raise ValueError("未找到活动作业 "+key)
