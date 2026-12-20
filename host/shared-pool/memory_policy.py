@@ -252,7 +252,8 @@ class Guard:
         control = group/"memory.high"
         if group.stat().st_ino != r["inode"] or control.read_text().strip() != "max":
             return
-        limit = str((r["charged"] // 4096) * 4096)
+        page = os.sysconf("SC_PAGE_SIZE")
+        limit = str((r["charged"] // page) * page)
         save(self.state/"throttle.json", dict(path=r["path"], inode=r["inode"], limit=limit))
         control.write_text(limit)
         self.throttled, self.until = r["path"], now+2

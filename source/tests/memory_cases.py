@@ -53,3 +53,40 @@ class Policy(unittest.TestCase):
         a=dict(job=1,uid=21,gen=0,mask=3,sluid="aaa",attempt=1,boot='one')
         for k in a:
             self.assertNotEqual(policy.generation(a),policy.generation(dict(a,**{k:None})))
+
+    def test_status_is_passive_with_or_without_fresh_snapshot(self):
+        import contextlib
+        import io
+        import runpy
+        import time
+        from unittest.mock import patch
+        script = str(Path(policy.__file__).parent / "npu-job-devpool")
+        cfg = dict(hard_gib=128, warning_gib=88, reserved_cpus=[1], memory_policy=dict(mode="observe"))
+        snapshot = dict(at=time.time(), pressure="normal", hard=128*policy.GIB, mode="observe")
+        files = {"pool.json": json.dumps(cfg), "memory.events": "max 0\noom_kill 0",
+                 "meminfo":"MemAvailable: 9999 kB", "memory.current":"10", "memory.max":str(128*policy.GIB),
+                 "cpuset.cpus.effective":"0,2-3", "cpuset.mems.effective":"0","panic_on_oom":"0"}
+        def read(p):
+            if p.name not in files:
+                raise FileNotFoundError
+            return files[p.name]
+        for data, pressure in ((None,"unknown"),(snapshot,"normal"),(dict(snapshot,at=0),"unknown")):
+            if data:
+                files["memory.json"]=json.dumps(data)
+            stream=io.StringIO()
+            with patch.object(sys,"argv",[script,"status"]), patch.object(sys,"path",sys.path.copy()), \
+                    patch.object(Path,"read_text",read), patch.object(policy,"Guard",side_effect=AssertionError), \
+                    contextlib.redirect_stdout(stream):
+                runpy.run_path(script,run_name="__main__")
+            row=json.loads(stream.getvalue())
+            self.assertEqual((row["pressure"],row["mode"],row["cpu_count"]),(pressure,"observe",3))
+
+    def test_process_identity_is_rechecked_before_signal(self):
+        from unittest.mock import patch
+        row=dict(path="/sys/fs/cgroup/user.slice/user-123.slice",uid=123)
+        for start,path in (("9","old"),("1","moved")):
+            with patch.object(policy.os,"pidfd_open",return_value=10,create=True), \
+                    patch.object(policy.os,"close"), patch.object(policy,"identity",return_value=(start,path,0,0)), \
+                    patch.object(policy.signal,"pidfd_send_signal",create=True) as send:
+                self.assertEqual(policy.stop_users(row,[],[(123,("1","old"))]),0)
+                send.assert_not_called()

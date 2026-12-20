@@ -208,9 +208,16 @@ if __name__ == "__main__":
     elif action == "monitor":
         monitor()
     elif action == "status":
-        status = guard.poll()
+        # Status must never run arbitration or take ownership of an active throttle.
         row = sample()
-        row.update(pressure=status["pressure"],mode=status["mode"])
+        row.update(pressure="unknown", mode=memory.settings(policy)["mode"])
+        try:
+            status = json.loads((STATE / "memory.json").read_text())
+            if (status["mode"] == row["mode"] and status["hard"] == row["limit"]
+                    and 0 <= time.time() - status["at"] < 10):
+                row["pressure"] = status["pressure"]
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
         for key in ("used", "limit", "warning", "mem_available"):
             row[key + "_gib"] = round(row[key] / GIB, 2)
         row["cpu_count"] = len(numbers(row["cpus"]))
