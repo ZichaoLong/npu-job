@@ -7,6 +7,7 @@
   "warning_gib": 176,
   "memory_policy": {
     "mode": "off",
+    "account_fallback": false,
     "account_gib": 8,
     "device_gib": 64,
     "pressure_margin_gib": 64,

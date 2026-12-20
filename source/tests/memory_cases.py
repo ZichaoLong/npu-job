@@ -36,6 +36,23 @@ class Policy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 policy.settings({"hard_gib":128, "memory_policy":{"mode":"observe","critical_margin_gib":value}})
 
+    def test_account_scope_is_explicit(self):
+        self.assertFalse(policy.settings({})["account_fallback"])
+        for bad in (1, 0, "on", None):
+            with self.assertRaises(ValueError):
+                policy.settings({"memory_policy":{"account_fallback":bad}})
+
+    def test_worker_family_is_not_just_a_shared_parent(self):
+        from unittest.mock import patch, Mock
+        table = {i: ("1", "g", 5, 90) for i in range(1, 5)}
+        table[8] = ("1", "g", 2, 1)
+        with patch.object(policy.os, "stat", return_value=Mock(st_dev=1,st_ino=2)), \
+                patch.object(policy.os, "getpgid", side_effect=lambda i: i):
+            self.assertFalse(policy.select(table, 256))
+        with patch.object(policy.os, "stat", return_value=Mock(st_dev=1,st_ino=2)), \
+                patch.object(policy.os, "getpgid", side_effect=lambda i: max(3,i)):
+            self.assertEqual(policy.select(table, 256), {1,2,3,8})
+
     def test_throttle_ownership(self):
         with tempfile.TemporaryDirectory() as t:
             pool=Path(t)
@@ -157,6 +174,82 @@ class Policy(unittest.TestCase):
                 self.assertEqual(guard.poll()["reason"],"target-disappeared")
             self.assertEqual((job/"memory.high").read_text(),"max")
             stop.assert_not_called()
+
+    def test_new_precise_target_precedes_account_fallback(self):
+        from unittest.mock import patch
+        guard, job = self.fixture()
+        (guard.active/"12-0").unlink()
+        job.rename(guard.pool/"user-21.slice")
+        guard.cfg.update(account_fallback=True)
+        table = {i: ("1","g",1,1) for i in range(1, 100)}
+        with patch.object(policy.time,"monotonic",return_value=100) as now, \
+                patch.object(policy,"processes",return_value=table), \
+                patch.object(policy,"stop_users",return_value=1) as stop:
+            for tick in (100,100.3,100.9):
+                now.return_value = tick
+                guard.poll()
+            now.return_value=101.5
+            table[3] = ("1","g",1,30)
+            guard.poll()
+            self.assertEqual(stop.call_args.args[2], [(3,("1","g"))])
+
+    def test_external_limit_change_cancels_intervention(self):
+        from unittest.mock import patch
+        guard, job = self.fixture()
+        with patch.object(policy.time,"monotonic",return_value=100) as now, \
+                patch.object(policy,"stop_job") as stop:
+            guard.poll()
+            now.return_value=100.8
+            (job/"memory.high").write_text("90")
+            self.assertEqual(guard.poll()["reason"],"pressure-or-target-changed")
+            self.assertEqual((job/"memory.high").read_text(),"90")
+            stop.assert_not_called()
+
+    def test_winner_changes_restore_limit_before_next_decision(self):
+        from unittest.mock import patch
+        guard, job = self.fixture()
+        user = guard.pool/"user-21.slice"
+        user.mkdir()
+        (user/"memory.current").write_text("90")
+        (user/"memory.high").write_text("max")
+        (user/"memory.stat").write_text("anon 20\nfile 0\nshmem 0")
+        with patch.object(policy.time,"monotonic",return_value=100) as now:
+            guard.lastgrow=100
+            guard.poll()
+            guard.attempts = 2
+            now.return_value = 100.6
+            (user/"memory.stat").write_text("anon 90\nfile 0\nshmem 0")
+            guard.poll()
+            self.assertEqual((job/"memory.high").read_text(), "max")
+            self.assertNotEqual((user/"memory.high").read_text(), "max")
+            self.assertEqual(guard.attempts, 0)
+            (guard.active/"12-0").unlink()
+            self.assertEqual(guard.poll()["reason"],"unmatched-allocation")
+            self.assertEqual((user/"memory.high").read_text(), "max")
+
+    def test_only_stable_unresolved_critical_user_may_escalate(self):
+        from unittest.mock import patch
+        for enabled in (False, True):
+            guard, job = self.fixture()
+            (guard.active/"12-0").unlink()
+            user = guard.pool/"user-21.slice"
+            job.rename(user)
+            guard.cfg.update(account_fallback=enabled)
+            table = {i: ("1","g",1,1) for i in range(1, 100)}
+            with patch.object(policy.time,"monotonic",return_value=100) as now, \
+                    patch.object(policy,"processes",return_value=table), \
+                    patch.object(policy,"stop_users",return_value=99) as stop:
+                for tick in (100,100.3,100.9):
+                    now.return_value = tick
+                    guard.poll()
+                stop.assert_not_called()
+                now.return_value=101.5
+                guard.poll()
+                self.assertEqual(stop.call_count,int(enabled))
+                for tick in (104,105,106,108,109):
+                    now.return_value=tick
+                    guard.poll()
+                self.assertEqual(stop.call_count,int(enabled))
 
     def test_no_candidate_is_reported_without_event_flood(self):
         guard,job = self.fixture()

@@ -27,7 +27,7 @@
 {{example:queue}}
 {{example:show}}</code></pre>
         <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
-      <p>站点可按实际获配的设备数提供主存优先保障。空闲主存可借用，压力严重时可能终止超额作业。可用 <code>npu-job show JOBID</code> 查看终止记录。</p>
+      <p>站点可按实际获配的设备数提供主存优先保障。空闲主存可借用，压力严重时可能终止超额作业。启用账户兜底的站点也可能在持续严重超额时结束同账户的作业外程序和登录会话。可用 <code>npu-job show JOBID</code> 查看终止记录。</p>
       </article>
       <article id="guide-connect">
         <h2>进入已有作业</h2>

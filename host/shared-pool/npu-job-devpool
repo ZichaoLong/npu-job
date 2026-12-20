@@ -69,17 +69,25 @@ def dev_ids():
 def users():
     ids, _ = dev_ids()
     result = {uid: [] for uid in ids if uid}
-    if Path("/etc/subuid").is_file():
-        for entry in Path("/etc/subuid").read_text().splitlines():
-            if entry.count(":") != 2:
-                continue
-            name, start, count = entry.split(":")
-            try:
-                uid = pwd.getpwnam(name).pw_uid
-            except KeyError:
-                continue
-            if uid in result:
-                result[uid].append(range(int(start),int(start)+int(count)))
+    if not Path("/etc/subuid").is_file():
+        return result
+    passwd = {entry.pw_name: entry.pw_uid for entry in pwd.getpwall()}
+    local = set(passwd.values())
+    mapped = []
+    for line in Path("/etc/subuid").read_text().splitlines():
+        if line.count(":") != 2:
+            continue
+        name, start, count = line.split(":")
+        owner = passwd.get(name, int(name) if name.isdecimal() else None)
+        mapped.append((owner, range(int(start),int(start)+int(count))))
+    # A disputed range must never authorize a signal. A process using
+    # such an ID also makes an account-wide decision unverifiable.
+    for i, (owner, rng) in enumerate(mapped):
+        if owner not in result or not rng or any(u in rng for u in local):
+            continue
+        if not any(j != i and other.start < rng.stop and rng.start < other.stop
+                   for j, (_, other) in enumerate(mapped)):
+            result[owner].append(rng)
     return result
 
 

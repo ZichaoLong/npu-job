@@ -15,20 +15,23 @@ BOOT = Path("/proc/sys/kernel/random/boot_id")
 
 
 def settings(policy, unit=GIB):
-    cfg = dict(mode="off", account_gib=8, device_gib=64,
+    cfg = dict(mode="off", account_fallback=False, account_gib=8, device_gib=64,
                pressure_margin_gib=64, critical_margin_gib=32)
     raw = policy.get("memory_policy", {})
     if not isinstance(raw, dict) or set(raw) - cfg.keys():
         raise ValueError("unknown memory policy setting")
     cfg.update(raw)
     mode = cfg.pop("mode")
+    fallback = cfg.pop("account_fallback")
+    if type(fallback) is not bool:
+        raise ValueError("account_fallback must be a boolean")
     if mode not in ("off", "observe", "enforce"):
         raise ValueError("invalid memory mode")
     if any(type(n) is not int or n <= 0 for n in cfg.values()):
         raise ValueError("expected positive integer GiB values")
     if mode != "off" and not cfg["critical_margin_gib"] < cfg["pressure_margin_gib"] < policy["hard_gib"]:
         raise ValueError("invalid memory margins")
-    return dict(mode=mode, **{k[:-4]: v * unit for k, v in cfg.items()})
+    return dict(mode=mode, account_fallback=fallback, **{k[:-4]: v * unit for k, v in cfg.items()})
 
 
 def save(path, data):
@@ -81,8 +84,10 @@ def scan(pool, active, uids, cfg):
             inode = d.stat().st_ino
             usage = sample(d)
             if d.stat().st_ino != inode:
+                unknown.append(d.name)
                 return
         except FileNotFoundError:
+            unknown.append(d.name)
             return
         rows.append(dict(uid=uid, path=str(d), inode=inode, job=lease["job"] if lease else 0,
                          lease=generation(lease) if lease else None, base=base, **usage))
@@ -126,57 +131,77 @@ def identity(pid, expected, uid, subids):
     """Only real user processes in the exact account subtree. Never target helpers as root."""
     p = Path("/proc") / str(pid)
     def birth():
-        return (p / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        return (p / "stat").read_bytes().rsplit(b")", 1)[1].split()[19].decode("ascii")
     start = birth()
     group = (p / "cgroup").read_text().strip()
     if not (group == expected or group.startswith(expected + "/")):
         return
-    status = dict(l.split(":", 1) for l in (p / "status").read_text().splitlines() if ":" in l)
-    ids = set(map(int, status["Uid"].split()))
-    if 0 in ids or not all(i == uid or any(i in rng for rng in subids) for i in ids):
+    if group.endswith(("/init.scope", "/dbus.service", "/dbus.socket", "/dbus-broker.service")):
         return
+    status = dict(l.split(":", 1) for l in (p / "status").read_text(errors="replace").splitlines() if ":" in l)
+    ids = set(map(int, status["Uid"].split()))
+    if 0 in ids or status.get("Name","").strip() in {"systemd", "(sd-pam)", "dbus-daemon", "dbus-broker"}:
+        return
+    if not ids or not all(i == uid or any(i in rng for rng in subids) for i in ids):
+        raise ValueError("ambiguous process owner")
     if start != birth() or int((p / "oom_score_adj").read_text()) == -1000:
         return
     return (start, group, int(status["PPid"]), int(status.get("RssAnon", "0").split()[0])*1024)
 
 
-def victims(row, subids, min_size):
-    """Pick a substantial process and its descendants. Avoid killing session managers."""
+def target_id(r):
+    return r["uid"], r["path"], r["inode"], r["lease"]
+
+
+def processes(row, subids):
+    """Enumerate one verified user slice. A partial traversal cannot justify escalation."""
     root = Path(row["path"])
     expected = "0::/" + str(root.relative_to("/sys/fs/cgroup"))
     table = {}
-    for f in root.rglob("cgroup.procs"):
-        try:
-            for pid in map(int, f.read_text().split()):
-                try:
-                    info = identity(pid, expected, row["uid"], subids)
-                    if info:
-                        table[pid] = info
-                except (FileNotFoundError, ProcessLookupError, UnicodeError):
-                    continue
-        except FileNotFoundError:
-            continue
-    if not table:
-        return []
-    leader = max(table, key=lambda p: table[p][3])
-    if table[leader][3] < min_size:
-        return []
-    selected = {leader}
-    # Include peers from the same parallel worker family, not the parent shell.
-    for pid, val in table.items():
-        if val[2] == table[leader][2] and val[1] == table[leader][1] and val[2] > 1 and val[3] >= min_size:
+    def failed(err):
+        raise err
+    for directory, _, _ in os.walk(root, onerror=failed):
+        for pid in map(int, (Path(directory)/"cgroup.procs").read_text().split()):
             try:
-                if (os.getpgid(pid) == os.getpgid(leader) and
-                        os.path.samefile(f"/proc/{pid}/exe", f"/proc/{leader}/exe")):
-                    selected.add(pid)
-            except OSError:
+                info = identity(pid, expected, row["uid"], subids)
+                if info:
+                    table[pid] = info
+            except (FileNotFoundError, ProcessLookupError):
                 continue
-    while True:
-        children = {p for p, v in table.items() if v[2] in selected} - selected
-        if not children:
-            break
-        selected.update(children)
-    return [(pid, table[pid][:2]) for pid in selected]
+    return table
+
+
+def select(table, min_size):
+    """A process or a related worker family, never a sum of unrelated small processes."""
+    groups = {}
+    for pid, (_, group, parent, rss) in table.items():
+        key = pid
+        if parent > 1 and rss:
+            try:
+                exe = os.stat(f"/proc/{pid}/exe")
+                key = (parent, group, os.getpgid(pid), exe.st_dev, exe.st_ino)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                pass
+        groups.setdefault(key, set()).add(pid)
+    def size(group):
+        return sum(table[p][3] for p in group)
+    chosen = max(groups.values(), key=size, default=set())
+    if size(chosen) < min_size:
+        return set()
+    children = {}
+    for p, info in table.items():
+        children.setdefault(info[2], []).append(p)
+    pending = list(chosen)
+    while pending:
+        for p in children.get(pending.pop(), ()):
+            if p not in chosen:
+                chosen.add(p)
+                pending.append(p)
+    return chosen
+
+
+def targets(table, chosen):
+    return [(pid, table[pid][:2]) for pid in sorted(chosen)]
 
 
 def stop_users(row, subids, targets):
@@ -241,6 +266,15 @@ class Guard:
         self.throttled = None
         self.unmatched = {}
         self.last_skip = None
+        self.attempts = self.ineffective = 0
+        self.followup = None
+        self.fallback_until = {}
+        history = state/"events.json"
+        if history.exists():
+            for e in json.loads(history.read_text()):
+                if e.get("scope") == "account" and e["action"] == "stop":
+                    delay = max(0, min(60, 60 - (time.time()-e["time"])))
+                    self.fallback_until[e["uid"]] = time.monotonic() + delay
         self.uid_cache = {}
         self.refresh = 0
         restore(pool, state)
@@ -260,12 +294,13 @@ class Guard:
             return
         page = os.sysconf("SC_PAGE_SIZE")
         limit = str((r["charged"] // page) * page)
-        save(self.state/"throttle.json", dict(path=r["path"], inode=r["inode"], limit=limit))
+        save(self.state/"throttle.json", dict(path=r["path"], inode=r["inode"], limit=limit,
+                                             uid=r["uid"], lease=r["lease"]))
         # On kernels supporting non-blocking memory.high updates, avoid
         # performing reclaim on the monitor's own thread.
         with os.fdopen(os.open(control, os.O_WRONLY | os.O_TRUNC | os.O_NONBLOCK), "w") as stream:
             stream.write(limit)
-        self.throttled, self.until = r["path"], now+2
+        self.throttled, self.until = target_id(r), now+2
         self.event("slow", r)
 
     def valid(self, r):
@@ -282,7 +317,8 @@ class Guard:
             policy = json.loads(self.config.read_text())
             if settings(policy) != self.cfg or policy["hard_gib"]*GIB != self.hard:
                 return False
-        return r["uid"] in self.users()
+        return (r["uid"] > 0 and self.users().get(r["uid"]) == self.uid_cache[r["uid"]]
+                and (r["job"] or root.name == f'user-{r["uid"]}.slice'))
 
     def reconcile(self, names, now):
         self.unmatched = {name: self.unmatched.get(name, now) for name in names}
@@ -294,7 +330,7 @@ class Guard:
         if retry:
             restore(self.pool, self.state)
             self.throttled = self.last_winner = None
-            self.since = 0
+            self.since = self.attempts = self.ineffective = 0
             self.refresh = 0
         status["reason"] = reason
         save(self.state/"memory.json", status)
@@ -319,28 +355,42 @@ class Guard:
         self.last, self.prev_max = pool["charged"], events["max"]
         hot = margin <= cfg["pressure_margin"]
         critical = margin <= cfg["critical_margin"]
-        if self.throttled and (not hot or now >= self.until):
-            restore(self.pool,self.state)
-            self.throttled, self.cool = None, now + 1
         if now >= self.refresh or not self.uid_cache:
             self.uid_cache = self.users()
             self.refresh = now+10
         rows, unknown = scan(self.pool, self.active, self.uid_cache, cfg)
         unknown, pending = self.reconcile(unknown, now)
         accounts, candidate = rank(rows)
-        if not critical or not candidate or self.last_winner != candidate["inode"]:
-            self.last_winner = candidate["inode"] if candidate else None
-            self.since = now if critical and candidate else 0
-        elif not self.since:
-            self.since = now
+        winner = target_id(candidate) if candidate and not (unknown or pending) else None
+        if self.followup and now >= self.followup[0]:
+            _, old = self.followup
+            current = next((r for r in rows if target_id(r) == target_id(old)), None)
+            remaining = current["charged"] if current else None
+            if (self.last_winner == target_id(old) and remaining is not None
+                    and old["charged"] - remaining >= min(256*MIB, cfg["account"]//4)):
+                self.attempts = self.ineffective = 0
+            self.event("after", old, remaining=remaining, pressure=critical,
+                       delta=old["charged"]-remaining if remaining is not None else None)
+            self.followup = None
+        if self.throttled and (not hot or winner != self.throttled or now >= self.until):
+            restore(self.pool, self.state)
+            if winner == self.throttled and hot:
+                self.cool = max(self.cool, now + 1)
+            self.throttled = None
+        if (not critical or not winner or self.last_winner != winner or
+                (margin > cfg["critical_margin"]//4 and now-self.lastgrow > 1.5)):
+            self.attempts = self.ineffective = 0
+            self.since = now if critical and winner else 0
+        self.last_winner = winner if critical else None
         status = dict(at=time.time(), mode=cfg["mode"], hard=self.hard, pool=pool,
+                      account_fallback=cfg["account_fallback"],
                       pressure="critical" if critical else ("pressure" if hot else "normal"),
                       accounts=accounts, unknown=unknown, pending=pending, workloads=rows,
                       candidate=candidate["uid"] if candidate and hot else None)
         save(self.state/"memory.json",status)
         if not hot:
             self.last_skip = None
-        if hot and not candidate and cfg["mode"] != "off":
+        if hot and not winner and cfg["mode"] != "off":
             reason = "unmatched-allocation" if pending or unknown else "no-eligible-anonymous-memory"
             return self.skip(status, reason, retry=bool(self.throttled))
         if not hot or cfg["mode"] == "off" or now < self.cool:
@@ -352,6 +402,8 @@ class Guard:
             return self.act(r, status, now, critical, margin)
         except (FileNotFoundError, ProcessLookupError):
             return self.skip(status, "target-disappeared", r, retry=True)
+        except (ValueError, KeyError, OSError):
+            return self.skip(status, "verification-failed", r, retry=True)
 
     def act(self, r, status, now, critical, margin):
         cfg = self.cfg
@@ -359,19 +411,59 @@ class Guard:
             if not self.valid(r):
                 return self.skip(status, "target-changed", r, retry=True)
             self.throttle(r,now)
+            if self.throttled != target_id(r):
+                return self.skip(status, "unowned-throttle", r, retry=True)
         if not critical or now-self.since < (0.18 if margin <= cfg["critical_margin"]//4 else 0.5):
             return status
         if cfg["mode"] == "observe":
             self.event("would-stop",r)
             self.cool = now+5
             return status
-        subids = self.uid_cache[r["uid"]]
-        targets = [] if r["job"] else victims(r, subids, min(256*MIB,cfg["account"]//4))
-        # Re-evaluate the winner and headroom after the expensive process walk.
-        fresh = rank(scan(self.pool,self.active,self.uid_cache,cfg)[0])[1]
-        if (not fresh or (fresh["inode"],fresh["lease"]) != (r["inode"],r["lease"])
-                or not self.valid(r) or self.hard-sample(self.pool)["charged"] > cfg["critical_margin"]):
+        uid = r["uid"]
+        subids = self.uid_cache[uid]
+        scope = "job"
+        minimum = min(256*MIB, cfg["account"]//4)
+        if not r["job"]:
+            table = processes(r, subids)
+            chosen = select(table, minimum)
+            # Broad action is restricted to the leading account, repeated
+            # failures and substantial, attributable anonymous memory.
+            def eligible(row, accounts, procs):
+                return (cfg["account_fallback"] and self.attempts >= 2 and
+                        now-self.since >= 1 and now >= self.fallback_until.get(uid, 0) and
+                        accounts[0]["uid"] == uid and row["anon"] >= row["base"] + minimum and
+                        sum(v[3] for v in procs.values()) >= max(minimum, row["anon"]//2))
+            # A newly identifiable family gets a precise attempt even
+            # after several scans could not find a target.
+            if (not chosen or self.ineffective >= 2) and eligible(r, status["accounts"], table):
+                chosen, scope = set(table), "account"
+            elif chosen:
+                scope = "family"
+            elif table and sum(v[3] for v in table.values()) >= max(minimum, r["anon"]//2):
+                scope = "unresolved"
+            else:
+                return self.skip(status, "no-verified-process", r, retry=True)
+            again = processes(r, subids)
+            if scope == "account":
+                stable = set(again) == chosen and (self.ineffective >= 2 or not select(again, minimum))
+            else:
+                stable = select(again, minimum) == chosen
+            if not stable or any(again[p][:3] != table[p][:3] for p in chosen):
+                return self.skip(status, "process-set-changed", r, retry=True)
+        rows, unknown = scan(self.pool, self.active, self.uid_cache, cfg)
+        accounts, fresh = rank(rows)
+        ticket = json.loads((self.state/"throttle.json").read_text())
+        if (unknown or not fresh or target_id(fresh) != target_id(r) or not self.valid(r)
+                or ticket["inode"] != fresh["inode"] or ticket["path"] != fresh["path"]
+                or (Path(fresh["path"])/"memory.high").read_text().strip() != ticket["limit"]
+                or self.hard-sample(self.pool)["charged"] > cfg["critical_margin"]
+                or (scope == "account" and not eligible(fresh, accounts, again))):
             return self.skip(status, "pressure-or-target-changed", r, retry=True)
+        if scope == "unresolved":
+            self.ineffective = 0
+            self.attempts += 1
+            self.cool = time.monotonic()+.45
+            return self.skip(status, "no-verified-family", r)
         if r["job"]:
             try:
                 count = stop_job(r)
@@ -380,11 +472,19 @@ class Guard:
             except OSError:
                 return self.skip(status, "scheduler-unavailable", r, retry=True)
         else:
-            count = stop_users(r,subids,targets)
+            count = stop_users(r, subids, targets(again, chosen))
         if not count:
             self.cool = time.monotonic()+2
             return self.skip(status, "no-verified-process", r, retry=True)
-        self.event("stop",r,count=count)
-        restore(self.pool,self.state)
-        self.throttled, self.cool, self.since = None, time.monotonic()+2, 0
+        self.event("stop", fresh, count=count, scope=scope, attempts=self.attempts)
+        restore(self.pool, self.state)
+        after = time.monotonic()
+        self.followup = after+1, fresh
+        if scope == "account":
+            self.fallback_until[uid] = after+60
+            self.attempts = self.ineffective = 0
+        elif scope == "family":
+            self.ineffective += 1
+            self.attempts = self.ineffective
+        self.throttled, self.cool = None, after+2
         return status
