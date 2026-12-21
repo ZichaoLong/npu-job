@@ -20,17 +20,18 @@ npu-job connect JOBID -- python -V
 npu-job connect JOBID --host
 </code></pre>
 <p>第一条进入这份作业的同一个容器，第二条只运行一次命令。第三条在已获配的宿主机上打开终端。退出附加终端后，原任务继续。新终端有自己的 shell，原终端临时设置的变量可能需要重新设置。</p>
-<p><code>npu-job cancel JOBID</code> 取消整份作业。在作业外用 <code>podman stop</code> 停止主容器也会让主任务结束。手动另起的容器由你管理，连接、保留和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
-</article><article id="save"><h2>安装依赖，保存成新镜像</h2><p>想让下一份作业继续使用新装的软件，提交交互作业时加 <code>--keep</code>。</p>
+<details><summary>停止作业和手动启动容器</summary><p><code>npu-job cancel JOBID</code> 取消整份作业。在作业外用 <code>podman stop</code> 停止主容器也会让主任务结束。手动另起的容器由你管理，连接、保留和自动清理只跟踪 <code>--image</code> 启动的主容器。</p>
+</details></article><article id="save"><h2>安装依赖，保存成新镜像</h2><p>想让下一份作业继续使用新装的软件，提交交互作业时加 <code>--keep</code>。</p>
 <pre><code class="language-bash">npu-job submit --interactive --image IMAGE --keep
 </code></pre>
 <ol>
 <li>在容器里安装、验证依赖，记下 JobID。输入 <code>exit</code> 退出主终端，交还设备。</li>
-<li>在作业外运行 <code>npu-job show JOBID</code>，复制其中的 <code>podman commit</code> 命令，使用自己的新标签。命令中的 <code>--config</code> 会恢复镜像原有的默认启动设置。</li>
-<li>用 <code>podman images</code> 核对新镜像并测试。确认可用后，用 <code>podman rm 容器ID</code> 删除停止的容器。若保存失败，可留着容器清理空间后重试。</li>
+<li>在作业外运行 <code>npu-job show JOBID</code>，复制其中的 <code>podman commit</code> 命令，使用自己的新标签。</li>
+<li>用 <code>podman images</code> 核对新镜像并测试。确认可用后，用 <code>podman rm 容器ID</code> 删除停止的容器。</li>
 </ol>
 <p><strong>保留容器与保存镜像是两步操作。</strong> <code>--keep</code> 仅用于交互镜像作业。保留的容器仍占用磁盘。保存镜像会包含容器中写入的文件，可能包括凭据，请在分享前检查。挂载内容与进程运行状态不会被打包。</p>
-</article><article id="resume"><h2>抢占后使用哪个容器</h2><table>
+<details><summary>保存命令与失败重试</summary><p>保留命令中的 <code>--config</code>，以恢复镜像原来的默认启动设置。保存失败时，保留停止的容器，清理空间后重试。</p>
+</details></article><article id="resume"><h2>抢占后使用哪个容器</h2><table>
 <thead>
 <tr>
 <th>场景</th>
@@ -48,7 +49,7 @@ npu-job connect JOBID --host
 </tr>
 <tr>
 <td>脚本作业被抢占，仍有剩余时间</td>
-<td>自动重新排队。再次获配时沿用原 JobID，用提交时的镜像 ID 启动新容器，重新执行原命令</td>
+<td>再次获配时，用提交时的镜像 ID 启动新容器。请从挂载目录中的检查点恢复进度</td>
 </tr>
 <tr>
 <td>交互作业被抢占</td>
@@ -60,8 +61,9 @@ npu-job connect JOBID --host
 </tr>
 </tbody>
 </table>
-<p>例如提交后更新了 <code>project:v1</code> 标签，原作业再次获配时仍使用提交时的版本，挂载目录中的代码和检查点则以重新启动时为准。设备编号可能变化。请让原启动命令能从最近一次完整检查点继续，容器内的临时安装不会自动恢复。</p>
-</article><article id="export"><h2>构建与导出镜像</h2><p>在作业外使用 Rootless Podman。项目有 Containerfile 时，可以直接构建镜像并导出可迁移的归档。</p>
+<p>查看<a href="/guide.html#guide-recovery">作业手册</a>中的“抢占与接续”，确认作业是否会重排。</p>
+<details><summary>镜像标签和挂载文件变更</summary><p>例如提交后更新了 <code>project:v1</code> 标签，原作业再次获配时仍使用提交时的版本，挂载目录中的代码和检查点则以重新启动时为准。设备编号可能变化。请让原启动命令能从最近一次完整检查点继续，容器内的临时安装不会自动恢复。</p>
+</details></article><article id="export"><h2>构建与导出镜像</h2><p>在作业外使用 Rootless Podman。项目有 Containerfile 时，可以直接构建镜像并导出可迁移的归档。</p>
 <pre><code class="language-bash">podman build -t localhost/project:v1 .
 podman save --format docker-archive -o project-v1.tar localhost/project:v1
 </code></pre>

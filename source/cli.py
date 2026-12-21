@@ -18,7 +18,7 @@ if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     SITE.update(read_site(profile_path))
 
 from native_jobs import rows
-from guide import qos_help, web_hint
+from guide import MEMORY_STOP, qos_help, web_hint
 from arguments import build_parser, commands
 from policy import INTERACTIVE_SECONDS, public_rules
 import interactive_session
@@ -236,6 +236,7 @@ def main():
                                           reason="memory_pressure",memory=reason),indent=2))
                     return
                 print(f'共享主存不足，作业已终止 · 占用约 {reason["used_mib"]} MiB · 保障 {reason["base_mib"]} MiB',flush=True)
+                print(MEMORY_STOP, flush=True)
         if container and args.json:
             print(json.dumps({**(j or {"key": args.job, "state": "archived"}), "container": container},
                              ensure_ascii=False, indent=2))

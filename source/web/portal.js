@@ -49,8 +49,32 @@
     table.replaceWith(wrapper);
     wrapper.append(table);
   }
+  const topics = [...document.querySelectorAll('article.topic details')];
+  const all = document.getElementById('toggle-topics');
+  const label = () => { all.textContent = topics.every(t => t.open) ? '全部收起' : '全部展开'; };
+  if (all) {
+    all.hidden = false;
+    all.onclick = () => {
+      const expand = topics.some(t => !t.open);
+      for (const t of topics) t.open = expand;
+    };
+    for (const t of topics) t.addEventListener('toggle', label);
+  }
+  let folded = [];
+  window.addEventListener('beforeprint', () => {
+    folded = Array.from(document.querySelectorAll('main details:not([open])'));
+    for (const t of folded) t.open = true;
+  });
+  window.addEventListener('afterprint', () => { for (const t of folded) t.open = false; });
+  function reveal() {
+    const target = document.getElementById(location.hash.slice(1));
+    if (target?.matches('details')) target.open = true;
+    if (target?.id === 'guide-web') document.getElementById('port-forward').open = true;
+  }
+  window.addEventListener('hashchange', reveal);
+  reveal();
   if (location.hash && performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') {
     const heading = document.getElementById(location.hash.slice(1));
-    if (heading?.matches('article,section,h2,h3')) heading.scrollIntoView();
+    if (heading?.matches('article,section,h2,h3,details')) heading.scrollIntoView();
   }
 })();

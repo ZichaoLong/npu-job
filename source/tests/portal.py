@@ -45,6 +45,23 @@ class Navigation(unittest.TestCase):
         self.assertIn("/images.html", dict(pages.tabs()))
         self.assertNotIn("/images.html", dict(self.options(images=False).tabs()))
 
+    def test_configurable_first_panel_and_node_name(self):
+        template = (Path(__file__).resolve().parents[1]/"web"/"index.html").read_text()
+        for first in (True, False):
+            opts = self.options(resources="/run/example.sock", accounts_first=first, show_node=first)
+            html = opts.page("/index.html",template)
+            self.assertEqual(html.count('href="#accounts"'), 1)
+            self.assertEqual(html.index('href="#accounts"') < html.index('href="#jobs-view"'), first)
+            self.assertEqual('id="node" hidden' in html, not first)
+        self.assertFalse(self.options(accounts_first=True).accounts_first)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(self.options(resources="/run/example.sock", accounts_first=1).metrics)
+
+    def test_optional_volume_detail_is_boolean(self):
+        root = dict(name="root", free=1, total=2)
+        data = dict(at=50, version=1, accounts=[], volumes=[dict(root, detail=t) for t in (True, 1, None)])
+        self.assertEqual(project(data)["volumes"],[dict(root, detail=True),root,root])
+
     def test_display_names_require_site_opt_in(self):
         opts = dict(resources="/run/example.sock")
         self.assertIsNone(self.options(**opts).display_name_label)

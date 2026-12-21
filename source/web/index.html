@@ -6,7 +6,7 @@
 </nav>
 <section id="jobs-panel">
   <div class="title">
-    <p id="node" class="eyebrow"></p>
+    <p id="node" hidden class="eyebrow"></p>
     <div class="fresh"><span id="health" role="status">正在读取</span><time id="stamp"></time></div>
   </div>
   <div class="summary">
@@ -80,9 +80,12 @@
     </select>
     <input id="find" type="search" placeholder="查找账户" aria-label="查找账户" />
     <label id="filter-active"><input type="checkbox" id="active-only" /> 只看活跃 <span id="active-count"></span></label>
+    <label><input id="show-detail" type="checkbox" /> 详细指标</label>
+    <a class="detail-link" id="storage-link" href="#storage" hidden></a>
     <details id="quota-notices" hidden>
       <summary id="quota-summary"></summary>
       <div id="quota-list"></div>
+      <button id="notice-detail" type="button">查看详细用量</button>
     </details>
     <small id="sample-time" role="status"></small>
   </div>

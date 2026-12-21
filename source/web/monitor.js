@@ -23,6 +23,20 @@
   const refreshMs = 2500;
   let timer, nextLoad = 0, received = 0;
   const searches = new Map();
+  const detailed = new Set();
+  const toggle = byId('show-detail');
+  function changeDetail() {
+    if (toggle.checked) detailed.add(panel);
+    else detailed.delete(panel);
+    if (panel === 'storage' && order >= 8) { order = 0; desc = false; }
+    render();
+  }
+  toggle.onchange = changeDetail;
+  byId('notice-detail').onclick = () => {
+    toggle.checked = true;
+    changeDetail();
+    toggle.focus();
+  };
   const accounts = () => !['jobs-view', 'npu'].includes(panel);
 
   function heading(labels) {
@@ -193,7 +207,10 @@
       ' · DCMI ' +
       time(h.last?.dcmi) +
       (sources.length ? ' · 已积累 ' + pretty(durationSoFar) : '');
-    set('sample-time', note);
+    const windowMissing = duration !== 'now' && durationSoFar < Number(duration);
+    const showSources = toggle.checked || stale || queueStale || h.errors?.length ||
+      sources.length < 2 || Math.abs(sources[0] - sources[1]) > 5 || windowMissing;
+    set('sample-time', showSources ? note : '更新于 ' + time(h.at));
     byId('sample-time').classList.toggle('warning', !!(stale || h.errors?.length || queueStale));
     const data = [];
     for (const d of h.devices) {
@@ -296,7 +313,11 @@
       for (const c of exceeded) add(c.label + '用量达到 ' + fmt(c.warn * 100, 0) + '%', v.name);
       if (q.warning || q.scratch || exceeded.length) count++;
     }
-    byId('quota-notices').hidden = !count;
+    byId('quota-notices').hidden = panel !== 'storage' || !count;
+    const link = byId('storage-link');
+    link.hidden = panel !== 'accounts' || !count;
+    link.textContent = '存储提醒 · ' + count + ' 户';
+    byId('notice-detail').hidden = toggle.checked || !columns.some(c => c.slot === 'storage');
     set('quota-summary', '全站配额提醒 · ' + count + ' 户');
     byId('quota-list').replaceChildren(
       ...Array.from(groups, ([label, names]) => textNode('p', label + '　' + names.join('、'))),
@@ -307,8 +328,9 @@
     const r = resources;
     const label = r?.display_name_label;
     const columns = r?.resource_columns || [];
-    const storage = columns.filter(c => c.slot === 'storage');
-    const cpu = columns.find(c => c.slot === 'cpu');
+    const detail = toggle.checked;
+    const storage = detail ? columns.filter(c => c.slot === 'storage') : [];
+    const cpu = detail && columns.find(c => c.slot === 'cpu');
     searchHint(label ? '查找账户或' + label : '查找账户');
     const separate = !!label && panel === 'accounts' && !compact.matches;
     if (separate !== nameColumn) {
@@ -346,9 +368,7 @@
     set(
       'sample-time',
       (old ? (r ? '暂时显示上次快照 · ' : '采样暂不可用，正在重试') : '') +
-        (r?.at ? '快照 ' + time(r.at) + '　' + stamps.filter(k =>
-          (k !== 'cpu' || issues.includes(k)) && (k !== 'devices' || r.times[k] || issues.includes(k))
-        ).map(stamp).join(' · ') : old ? '' : '首次采样中'),
+        (r?.at ? ['更新于 ' + time(r.at), ...(detail ? stamps : issues).map(stamp)].join(' · ') : old ? '' : '首次采样中'),
     );
     if (panel === 'accounts' && r?.pool?.pressure) {
       const m = r.pool;
@@ -356,7 +376,7 @@
       byId('sample-time').append(' · 开发池 ' + fmt(m.used) + ' / ' + fmt(m.hard) +
         ' GiB · 压力' + level + (m.mode === 'observe' ? '（观察）' : ''));
     }
-    if (panel === 'accounts') {
+    if (detail && panel === 'accounts') {
       for (const c of columns.filter(c => c.pool)) {
         const pair = r.pool?.extras?.[c.key];
         if (pair) byId('sample-time').append(' · 开发池' + c.label + ' ' + quantity(pair, c) + c.unit);
@@ -370,7 +390,7 @@
         issues.push(source);
       }
     }
-    byId('sample-time').classList.toggle('warning', !!(old || issues.length));
+    byId('sample-time').classList.toggle('warning', !!(old || issues.length || (panel === 'accounts' && ['pressure','critical'].includes(r?.pool?.pressure))));
     const data = [],
       active = byId('active-only').checked;
     const rows = r?.accounts || [];
@@ -428,9 +448,9 @@
           content.append(sub);
           view[1] = content;
         }
-        if (v.protected_gib != null) {
+        if (detail && v.protected_gib != null) {
           const memory = textNode('span', view[2]);
-          const sub = textNode('small', '保 ' + fmt(v.protected_gib) + ' · 超 ' + fmt(v.extra_gib));
+          const sub = textNode('small', '保护 ' + fmt(v.protected_gib) + ' · 借用 ' + fmt(v.extra_gib));
           sub.className = 'pool-detail';
           memory.title = '首行为进程 PSS。保障按作业与作业外分别计算，超额按匿名与共享内存估算。可借用空闲容量。';
           memory.append(sub);
@@ -491,20 +511,23 @@
       if (notice) entry.className = 'warning';
       cards.append(entry);
     }
-    if (panel === 'storage')
-      for (const v of r?.volumes || [])
-        metric(
-          v.name + ' · 可用 / 总量',
-          fmt(v.free) + ' / ' + fmt(v.total, 0) + ' GiB',
-          v.total && v.free < v.total * 0.1,
-        );
+    if (panel === 'storage') {
+      for (const v of r?.volumes || []) {
+        const low = v.total > 0 && v.free != null && v.free < v.total * 0.1;
+        if (v.detail && !detail && !low) continue;
+        const precision = v.total < 10 ? 2 : 1;
+        metric(v.name + ' · 可用 / 总量',
+          fmt(v.free, precision) + ' / ' + fmt(v.total, precision) + ' GiB', low);
+      }
+    }
     if (panel === 'network') {
-      ['公网接收', '公网发送', '内网接收', '内网发送'].forEach((label, i) => {
-        const speeds = r?.accounts.map((v) => v[['ext_rx', 'ext_tx', 'int_rx', 'int_tx'][i]]);
+      const rate = key => {
+        const speeds = r?.accounts.map(v => v[key]);
         const total = fmt(speeds?.length ? speeds.reduce(sum, 0) : null, 2);
-        const marked = (bad.includes('net') ? '~' : '') + total + (partial.includes('net') ? '*' : '');
-        metric('账户合计 · ' + label, total === '—' ? total : marked + ' MB/s');
-      });
+        return total === '—' ? total : (bad.includes('net') ? '~' : '') + total + (partial.includes('net') ? '*' : '');
+      };
+      for (const [label, prefix] of [['公网', 'ext'], ['内网', 'int']])
+        metric('账户' + label + ' · 收 / 发', rate(prefix + '_rx') + ' / ' + rate(prefix + '_tx') + ' MB/s');
       metric('整机网卡 · 收 / 发', fmt(r?.nic?.[0], 2) + ' / ' + fmt(r?.nic?.[1], 2) + ' MB/s');
     }
     showRows(labels, data);
@@ -513,9 +536,10 @@
       (active && r?.active_window_seconds ? '显示当前或最近 ' + r.active_window_seconds + ' 秒有资源使用的账户。' : '') +
       (issues.length ? '~ 为上次读数，* 为部分统计，缺失值不计作零。' : '') +
       (panel === 'accounts'
-        ? 'CPU 按逻辑核，内存按 PSS，读写与网络按 MB/s。点列名排序。'
+        ? 'CPU 按逻辑核，内存按 PSS，读写与网络按 MB/s。点列名排序。' +
+          (detail && r?.pool?.pressure ? '保护量按作业与作业外分别计算，借用量按匿名页和共享内存估算。空闲时可以借用。' : '')
         : panel === 'network'
-          ? '单位 MB/s。账户统计为可归属的 TCP 流量估计，短连接和其他协议可能未计入。整机网卡包含其他流量。'
+          ? '单位 MB/s。' + (detail ? '账户统计为可归属的 TCP 流量估计，短连接和其他协议可能未计入。整机网卡包含其他流量。' : '')
           : (storage.length ? '扩展列按列名单位显示已用 / 上限。' : '单位 GiB。') +
             '临时剩余按个人额度计算，实际可用量还受共享临时盘剩余空间限制。NFS 读取已有快照。'),
     );
@@ -570,6 +594,9 @@
     }
     if (panel) searches.set(panel, byId('find').value);
     panel = link.hash.slice(1);
+    toggle.checked = detailed.has(panel);
+    byId('storage-link').hidden = true;
+    byId('quota-notices').open = false;
     order = 0;
     desc = false;
     nameColumn = false;

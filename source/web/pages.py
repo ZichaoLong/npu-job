@@ -118,6 +118,7 @@ class Pages:
         self.metrics = None
         self.display_name_label = None
         self.columns = []
+        self.accounts_first = self.show_node = False
         self.hosts = []
         if config.exists():
             try:
@@ -126,7 +127,7 @@ class Pages:
                 images, metrics = opts.get("images", self.images), opts.get("resources")
                 label = opts.get("display_name_label")
                 if (
-                    set(opts) - {"title", "links", "images", "resources", "display_name_label", "resource_columns"}
+                    set(opts) - {"title", "links", "images", "resources", "display_name_label", "resource_columns", "accounts_first", "show_node"}
                     or not isinstance(title, str)
                     or not 1 <= len(title.strip()) <= 40
                     or type(images) is not bool
@@ -138,6 +139,10 @@ class Pages:
                     and (not isinstance(label, str) or not label.isprintable() or not 1 <= len(label.strip()) <= 24)
                 ):
                     raise ValueError("invalid options")
+                if any(type(opts.get(k, False)) is not bool for k in ("accounts_first", "show_node")):
+                    raise ValueError("invalid monitor display settings")
+                self.accounts_first = bool(metrics) and opts.get("accounts_first", False)
+                self.show_node = opts.get("show_node", False)
                 self.title, self.hosts = escape(title), hosts
                 self.images, self.metrics = images, metrics
                 self.display_name_label = label.strip() if label and metrics else None
@@ -208,6 +213,11 @@ class Pages:
         if url in ("/index.html", "/guide.html"):
             app = '<script defer src="/web.js"></script>'
         if url == "/index.html":
+            if self.accounts_first:
+                tab = '<a href="#accounts">账户资源</a>'
+                body = body.replace(tab, "").replace('aria-label="监控面板">', 'aria-label="监控面板">' + tab)
+            if self.show_node:
+                body = body.replace('id="node" hidden', 'id="node"')
             app += '<script defer src="/monitor.js"></script>'
         return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

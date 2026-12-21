@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0", "2.4.0": "1.0.0"}
 OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
 OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 MIGRATION_GATE = "cgroup-v2-" + VERSION
@@ -558,6 +558,14 @@ def main():
     transition=p.add_parser("migrate-v2", help="offline transition from 1.1.4, preserving job and accounting databases")
     transition.add_argument("step", choices=("lock", "apply", "restore", "unlock"))
     transition.add_argument("--previous", type=Path, help="trusted unpacked 1.1.4 release")
+    direct=p.add_parser("configure-direct", help="update host and job device permissions together")
+    direct.add_argument("--profile", dest="inventory_file")
+    direct.add_argument("--rule")
+    choice=direct.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--grant", metavar="USER")
+    choice.add_argument("--revoke", metavar="USER")
+    choice.add_argument("--recover", action="store_true")
+    direct.add_argument("--dry-run", action="store_true")
     web=p.add_parser("configure-web")
     web.add_argument("--bind",dest="web_bind")
     web.add_argument("--port",dest="web_port",type=int)
@@ -573,6 +581,13 @@ def main():
     def action():
         m=read(manager.manifest) if manager.manifest.exists() else None
         if args.action=="inventory": return m or dict(installed=False)
+        if args.action=="configure-direct":
+            from direct import configure
+            if not m or m["version"] != VERSION:
+                raise ValueError("use the current installed release")
+            return configure(manager,m,args,atomic,signature,read)
+        if m and m["phase"]=="configuring-direct":
+            raise ValueError("use configure-direct --recover to restore the previous access list")
         if args.action=="migrate-v2": return manager.migrate(m,args.step,rpm,args.previous)
         if args.action=="update-policy": return manager.update_policy(m,args.revert)
         if m and m["phase"]=="updating-policy":

@@ -49,3 +49,11 @@ NPU_TEST_RESOURCES=shared bash /release/qualification/live-role.sh
 在启用站点资源的网页执行 `playwright-cli run-code --filename=tools/check-web-resources.js`。脚本在临时标签页用合成账户检查可选显示名、搜索、排序、窄屏换行、切页复用、全站配额提醒、冷启动和中断恢复。另用站点接口核对可见范围，检查关闭显示名时响应中没有该字段。
 
 `source/telemetry.py` 由现有硬件计时器调用。`source/tests/portal.py` 覆盖时间窗口、身份映射、采样源独立失败、静态扩展和公开字段投影。改变采样逻辑后，现场核对物理 ID、设备有负载和空闲两种状态，跨越一小时独立复算三个时间窗口，核查快照只含聚合数据。监控对调度没有写入权限。
+
+## 默认展示与异常提示
+
+按用户要完成的操作组织入门步骤。先判断用户是否需要改变操作，低频限制放入对应的详情、错误提示或专题文档。只在相关面板显示提醒，正常时给出简明状态，故障时标出数据来源、范围与时效。界面简化不缩小可查询范围。新增指标复用现有采样，核对无站点配置时的行为。
+
+作业停止原因和后续操作维护在 `source/guide.py` 的 `OUTCOMES`，同步核对调度器的终态处理与 CLI，再生成网页和 Markdown。检查手册折叠内容、锚点、打印及长命令换行。站点身份、额度与路径由部署方维护。
+
+发行前用 `python3 -B source/bundle/qualification/direct-access.py NEW_RELEASE OLD_RELEASE` 检查两种角色的新装、升级、回退和移除。传入解包目录。单机角色还会在隔离目录测试直用名单、配置漂移、写入故障与进程中断。现场仍须验证设备和主机规则。

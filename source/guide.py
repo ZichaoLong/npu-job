@@ -5,12 +5,22 @@ EXAMPLES = {
     "script": "npu-job submit -n 2 -- python ./train.py",
     "interactive": "npu-job submit --interactive",
     "image": 'npu-job submit --image IMAGE -v "$PWD:/work" -w /work -- python ./train.py',
+    "cancel": "npu-job cancel JOBID",
     "debug": "npu-job submit --interactive --image IMAGE --keep",
     "queue": "npu-job queue --watch",
     "status": "npu-job status",
     "show": "npu-job show JOBID",
     "connect": "npu-job connect JOBID",
     "priority": "npu-job submit --qos priority -n 2 -- python ./train.py",
+}
+
+MEMORY_STOP = "不会自动重新排队。减少并行进程或批量大小后重新提交。"
+OUTCOMES = {
+    "preempt": ("脚本作业被抢占，还有剩余时间", "自动重新排队。再次获配后沿用原 JobID，在原提交目录执行同一命令。"),
+    "interactive": ("交互作业被收回", "会话结束，需要时重新申请。"),
+    "timeout": ("达到运行时限", "作业结束。如需继续，重新提交并调整时限。"),
+    "memory": ("主存严重不足，系统终止作业", MEMORY_STOP),
+    "finished": ("自行取消或程序正常退出", "作业结束。"),
 }
 
 QOS_DESCRIPTIONS = {

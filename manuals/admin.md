@@ -105,20 +105,20 @@ systemctl stop slurmdbd
 
 ## 安装、验收及退出
 
-从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复原设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
+从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复已登记的主机设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1、2.2 或 2.3 系列更新
+## 从 2.1.1、2.2、2.3 或 2.4 系列更新
 
-先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.4.0 解包目录完成更新。
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.5.0 解包目录完成更新。
 
 ```bash
 ./npu-job-site update-policy
 ./npu-job-site verify
 ```
 
-若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.3.2 更新到 2.4.0 时，安装器只需重启网页，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
+若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.4.0 更新到 2.5.0 时，安装器只需重启网页，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
 
-回退时先还原站点配置与配套采样服务，在 2.4.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+回退时先还原站点配置与配套采样服务，在 2.5.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
 ## 从 2.0.0 或 2.1.0 更新
 
@@ -225,3 +225,19 @@ journalctl --user -u npu-job-containers.service
 列标题为 1–24 个可打印字符。显示名允许 1–64 个可打印字符，缺失或格式无效时显示「—」。账户资源在窄屏上将显示名放在登录名下方。账户资源、存储和网络均可按登录名或显示名搜索。作业与设备仍使用登录名。
 
 默认不设置列标题，网页和 `/api/resources` 均不提供显示名。启用后所有能访问网页接口的人均可读取，站点应仅提供允许公开的文本。配置变更后重启网页服务。发布者及其套接字有独立的访问范围，撤下显示名时也应在发布端停止发送该字段。
+
+## 变更作业外设备直用权限
+
+仅单机计算后端支持。部署清单中的 `owners` 决定长期 QoS 资格，`direct_owners` 单独控制作业外设备访问。只修改后者。由 root 保存部署清单与现行 udev 基线。基线须与 `host/devices/render-rule.py` 的输出一致，文件名应排在作业组规则之前。先核对厂商属主、账户 UID 和现行设备清单。
+
+```sh
+./npu-job-site configure-direct --profile /root/site.json --rule /etc/udev/rules.d/99-zz-host.rules --revoke USER --dry-run
+```
+
+核对预览后去掉 `--dry-run`。恢复时使用 `--grant USER`。先排空调度作业，确认受影响账户已关闭设备句柄，保留主机其他直用授权。安装器临时阻止提交，更新主机规则、运行配置、部署清单、设备访问权限及退役基线，保留空作业组。撤销权限不关闭已有进程。变更期间避免另行初始化驱动、改账户或使用设备。
+
+失败时自动尝试恢复原配置。中途断电或恢复失败时，保留管理员入口，停止其他维护，核对清单和 UID 后运行 `./npu-job-site configure-direct --recover --dry-run` 和 `./npu-job-site configure-direct --recover`。遇到独立修改先人工核对。最后运行 `verify` 并检查普通登录、用户服务、真实作业分配和释放。以后卸载使用最近一次成功应用的主机直用名单，只撤下作业组。
+
+## 看板首栏和详情
+
+站点可在 `portal.json` 设置 `"accounts_first": true`，配置资源来源后默认进入账户资源。未提供资源服务时默认显示作业与设备。节点名默认隐藏，可用 `"show_node": true` 显示。容量记录可以附带布尔字段 `detail`，设为真时仅在详细指标或低余量时显示。扩展列的提醒在折叠时仍会计算。独立采样时间和正常诊断信息可按需查看。

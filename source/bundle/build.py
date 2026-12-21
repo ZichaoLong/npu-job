@@ -33,7 +33,7 @@ name="npu-job-site-"+VERSION
 with tempfile.TemporaryDirectory() as tmp:
     release=Path(tmp)/name
     release.mkdir()
-    for f in ("npu-job-site","layout.py","backend.py","README.md"):
+    for f in ("npu-job-site","layout.py","backend.py","direct.py","README.md"):
         shutil.copy2(root/"bundle"/f,release/f)
     shutil.copytree(root/"bundle/qualification",release/"qualification",ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
     for folder in ("source","profiles","artifacts","manuals"):

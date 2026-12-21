@@ -34,7 +34,7 @@ ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 <user>@<ip>
 
 ## 核验、回退与卸载
 
-`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。从 2.0.0 或 2.1.0 升级，两种角色均可在排空后使用 `update-policy` 和 `update-policy --revert`。从 2.3.2 更新至 2.4.0 时，标准安装仅需重启网页服务，安装器会自动处理。独立管理的主存监控按主机手册单独升级。可选镜像运行时、按账户回收、站点标题、额外网页和资源看板见 `manuals/admin.md`。两端都需核对版本与集群配置。
+`./npu-job-site inventory` 读取私有安装清单，列出角色、profile、文件摘要或链接目标。相同版本、相同 profile 重复安装会核验登记状态。中途失败时修复前提后重复 install，或从同一发行目录运行 `./npu-job-site rollback`。从 1.1.4 迁移计算后端时按 `manuals/admin.md` 的离线流程切换原生包和主机配置。从 2.0.0 或 2.1.0 升级，两种角色均可在排空后使用 `update-policy` 和 `update-policy --revert`。从 2.4.0 更新至 2.5.0 时，标准安装仅需重启网页服务，安装器会自动处理。独立管理的主存监控按主机手册单独升级。可选镜像运行时、按账户回收、站点标题、额外网页和资源看板见 `manuals/admin.md`。两端都需核对版本与集群配置。
 
 完整退役时先排空等待、运行和恢复队列。在已装发行目录执行以下命令。
 
@@ -43,6 +43,8 @@ ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 <user>@<ip>
 ./npu-job-site remove
 ```
 
-安装器确认队列和租约均为空，关闭提交，存档 SQLite、Slurm 状态、配置、设备 ACL 和专用 MariaDB 数据，再撤下产品服务、文件和原生 Slurm RPM，恢复安装前 ACL。记录在 `/var/backups/npu-job/`，中断后可重试同一 remove。MUNGE、MariaDB 主服务、厂商驱动和选配的主机资源池由各自的管理员维护。恢复冷备份需匹配版本以及 UID/GID，详见 `manuals/admin.md`。
+安装器确认队列和租约均为空，关闭提交，存档 SQLite、Slurm 状态、配置、设备 ACL 和专用 MariaDB 数据，再撤下产品服务、文件和原生 Slurm RPM，恢复最近确认的主机基线 ACL。记录在 `/var/backups/npu-job/`，中断后可重试同一 remove。MUNGE、MariaDB 主服务、厂商驱动和选配的主机资源池由各自的管理员维护。恢复冷备份需匹配版本以及 UID/GID，详见 `manuals/admin.md`。
 
 只演练文件布局时，用 `./npu-job-site --root 临时目录 install --profile PROFILE`，再用同一 root 运行 verify、remove。真实服务与设备授权由 `qualification/live-role.sh` 和目标设备验收覆盖。
+
+安装后调整直用名单使用 `configure-direct`，操作、预览与中断恢复见 `manuals/admin.md`。部署清单和主机 udev 基线由管理员保留。

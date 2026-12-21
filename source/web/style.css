@@ -238,3 +238,22 @@ code{font-family:var(--mono)}
 }
 
 #readings .pool-detail{display:block;font-size:.8em;font-weight:400;white-space:nowrap;opacity:.82}
+
+#guide-recovery :is(th,td){white-space:normal;line-height:1.6;vertical-align:top}
+#guide-recovery th:first-child{width:34%}
+.guide details > summary{line-height:1.65}
+.guide details h3{margin-top:16px}
+#topics{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:28px 0 14px}
+#topics button,#notice-detail{color:var(--accent);font-size:14px}
+.guide article.topic{padding:16px 21px;margin-bottom:8px}
+.guide article.topic details,#guide-web details{margin:0}
+.topic summary,#guide-web summary{font-size:16px}
+#storage-link{font-size:13px;margin:0}
+#notice-detail{margin-top:10px}
+@media print{
+  header,.guide aside,#toggle-topics,.snippet button{display:none}
+  .guide{display:block}
+  .guide article{border:0;padding:0}
+  .scroll{overflow:visible}
+  tr,.snippet{break-inside:avoid}
+}

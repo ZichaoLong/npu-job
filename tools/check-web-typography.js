@@ -3,6 +3,18 @@ async page => {
     const base = await page.evaluate(() => location.origin);
     const paths = await page.locator('header nav a').evaluateAll(nodes => nodes.map(a => a.pathname));
     const checks = [];
+    await page.goto(base + '/rules.html#topic-3');
+    await page.locator('#topic-3[open]').waitFor();
+    const opened = page.locator('article.topic details[open]');
+    if (await opened.count() !== 1) throw Error('A deep link should reveal a single topic');
+    await page.locator('#toggle-topics').click();
+    if (await opened.count() !== 7) throw Error('Expand all topics');
+    await page.locator('#toggle-topics').click();
+    if (await opened.count()) throw Error('Collapse all topics');
+    await page.evaluate(() => dispatchEvent(new Event('beforeprint')));
+    if (await opened.count() !== 7) throw Error('Cannot print hidden topics');
+    await page.evaluate(() => dispatchEvent(new Event('afterprint')));
+    if (await opened.count()) throw Error('Preview should preserve the reading state');
     for (const width of [1280, 960, 680, 375, 320]) {
         await page.setViewportSize({width, height: 820});
         for (const path of paths) {

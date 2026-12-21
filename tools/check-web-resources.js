@@ -19,7 +19,9 @@ async page => {
             }
             if (mode === 'down') return route.fulfill({status:503, json:{error:'unavailable'}});
             const at = Date.now()/1000;
-            const feed = {at, times:{cpu:at, memory:at, io:at, devices:at-80}, accounts,
+            const feed = {at, volumes:[{name:'main',total:120,free:60},
+                {name:'extra',total:2.0822,free:2.0819,detail:true},
+                {name:'low',total:500,free:10,detail:true}], times:{cpu:at, memory:at, io:at, devices:at-80}, accounts,
                 stale:['devices','net'], pending_sources:['net'], active_window_seconds:10};
             if (enabled) {
                 feed.display_name_label = '团队';
@@ -46,12 +48,25 @@ async page => {
         check((await tab.locator('#filter-active').getAttribute('title')).includes('10 秒'), 'Activity window');
         check(await tab.locator('#active-count').innerText() === '1/4', 'Active count');
         await tab.locator('#active-only').check();
+        check(!await tab.locator('#quota-notices').isVisible(), 'Only a link belongs on the account panel');
+        check(!await tab.locator('.pool-detail').count(), 'Keep optional account metrics folded');
+        await tab.locator('#storage-link').click();
         await tab.locator('#quota-summary').click();
         check(await rows.count() === 1 && (await rows.first().innerText()).includes('alice'), 'Activity independent of quota');
         const notice = await tab.locator('#quota-list').innerText();
         check((await tab.locator('#quota-summary').innerText()).includes('2 户') &&
             notice.includes('bob') && notice.includes('carol') && notice.includes('逾期') &&
             notice.includes('临时空间'), 'Unfiltered, deduplicated quota warnings');
+        check((await tab.locator('#capacities > div').count()) === 2, 'Always show low free space');
+        check(!(await tab.locator('#readings thead').innerText()).includes('缓存'),'Fold optional columns');
+        await tab.locator('#notice-detail').click();
+        check((await tab.locator('#capacities').innerText()).includes('2.08 / 2.08'), 'Capacity precision');
+        await tab.locator('#panels a[href="#network"]').click();
+        await tab.locator('#panels a[href="#network"][aria-current]').waitFor();
+        check(!await tab.locator('#quota-notices').isVisible() && (await tab.locator('#capacities > div').count()) === 3,'Network only');
+        await tab.locator('#panels a[href="#accounts"]').click();
+        await tab.locator('#panels a[href="#accounts"][aria-current]').waitFor();
+        await tab.locator('#show-detail').check();
         await tab.locator('#active-only').uncheck();
         check(await tab.locator('.display-name b').count() === 0, 'Markup in a display name');
         check(await rows.filter({hasText:'carol'}).locator('.display-name').innerText() === '—', 'Missing text');
@@ -66,6 +81,7 @@ async page => {
         }
         check(count === 2, 'Unnecessary request on panel switch');
         await tab.locator('#panels a[href="#accounts"]').click();
+        await tab.locator('#panels a[href="#accounts"][aria-current]').waitFor();
         await tab.getByRole('button',{name:'团队'}).click();
         check(await rows.last().locator('.display-name').innerText() === '—', 'Missing name in sort');
         await tab.getByRole('button',{name:'CPU 核'}).click();
@@ -95,6 +111,7 @@ async page => {
             'Numeric storage sort, units and alert');
         check((await rows.nth(1).innerText()).includes('256.0 / 1024.0'), 'Sorted before missing');
         await tab.locator('#panels a[href="#accounts"]').click();
+        await tab.locator('#panels a[href="#accounts"][aria-current]').waitFor();
         mode = 'down';
         await tab.waitForFunction(() => document.getElementById('sample-time').textContent.includes('上次快照'));
         check(await rows.count() === 4, 'Last good frame on failure');

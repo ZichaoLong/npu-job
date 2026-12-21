@@ -35,7 +35,7 @@ udevadm settle
 getfacl -p /dev/davinci0 /dev/davinci_manager
 ```
 
-检查普通账户的 SSH、编辑器和用户服务进程的设备权限。正常登录应按基础名单执行，作业步只获配申请的 Device。站点退役会还原安装时的 ACL；若同时退出主机基线，恢复该规则之前的版本、重载 udev，再按 `setfacl --restore=/root/npu-before.acl` 恢复已核对的设备。
+检查普通账户的 SSH、编辑器和用户服务进程的设备权限。正常登录应按基础名单执行，作业步只获配申请的 Device。站点退役会恢复主机直用名单，默认采用安装时的 ACL。使用 [configure-direct](admin.md#变更作业外设备直用权限) 更新过名单时，以最近一次更新成功的基线为准。若同时退出主机基线，恢复该规则之前的版本、重载 udev，再按 `setfacl --restore=/root/npu-before.acl` 恢复已核对的设备。
 
 ## CPU 与主存的两种部署
 

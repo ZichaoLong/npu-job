@@ -106,8 +106,8 @@ function render(data) {
     set('health',data.queue_stale?'快照已过期':q.frozen?'分配已暂停':'调度在线');
     byId('health').classList.toggle('warn',data.queue_stale||q.frozen);
     const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
-    set('allocated',(holders.size-reserved)+' / '+count);set('capacity','启动预留 '+reserved+' · 可调度 '+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
-    set('running',active.length-starting.length);set('startingCount','另有 '+starting.length+' 份待节点接单');set('waiting',q.jobs.length-active.length);set('restoring','其中 '+q.jobs.filter(j=>j.state==='restore').length+' 份待补保障');
+    set('allocated',(holders.size-reserved)+' / '+count);set('capacity',(reserved?'启动预留 '+reserved+' · ':'')+'可调度 '+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
+    set('running',active.length-starting.length);set('startingCount',starting.length?'另有 '+starting.length+' 份待节点接单':'');set('waiting',q.jobs.length-active.length);const restoring=q.jobs.filter(j=>j.state==='restore').length;set('restoring',restoring?'其中 '+restoring+' 份待补保障':'');
     const hostFresh=h && data.at>=h.at && data.at-h.at<=65;
     set('mem',hostFresh?humanGiB(h.memory.MemAvailable):'—');set('load',hostFresh?'CPU '+h.cpu_total+' 核 · 1m 负载 '+h.load_1m.toFixed(1):'主机采样待更新');
     set('hardwareTime',data.hardware_stale?'驱动采样不可用或过期':'驱动采样 '+asTime(h.at));

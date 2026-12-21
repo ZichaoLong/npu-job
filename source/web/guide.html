@@ -22,12 +22,13 @@
         <h3>交互作业</h3>
         <pre><code>{{example:interactive}}</code></pre>
         <p>等卡时终端显示 JobID 和等待状态，获配后自动打开 Bash，输入 <code>exit</code> 结束作业。每人同时最多 <span data-rule="interactive_limit">—</span> 份未结束交互，可申请 1–<span data-rule="devices">—</span> 个 Device。争取 <span data-rule="target_minutes">—</span> 分钟内打开 Bash，每次最长 <span data-rule="interactive_minutes">—</span> 分钟。</p>
-        <h3>查看排队情况</h3>
+        <h3>查看和管理作业</h3>
         <pre><code>{{example:status}}
 {{example:queue}}
 {{example:show}}</code></pre>
-        <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。详情显示当前阻塞、预计窗口和保障余额。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复，<code>npu-job cancel JOBID</code> 取消作业。</p>
-      <p>站点可按实际获配的设备数提供主存优先保障。空闲主存可借用，压力严重时可能终止超额作业。启用账户兜底的站点也可能在持续严重超额时结束同账户的作业外程序和登录会话。可用 <code>npu-job show JOBID</code> 查看终止记录。</p>
+        <p>用返回的作业编号替换 <code>JOBID</code>。查看详情可了解等待原因和保障余额。用 <code>{{example:cancel}}</code> 取消作业。</p>
+        <details><summary>指定设备、暂停与恢复排队</summary>
+        <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复。</p></details>
       </article>
       <article id="guide-connect">
         <h2>进入已有作业</h2>
@@ -73,19 +74,20 @@
           </div>
         </div>
         <h3>大作业凑卡时，空卡怎么用？</h3>
-        <ul>
+        <p>等卡期间，空闲设备可先借给其他作业。需要凑齐整组时，临时借用的设备可能被收回。提交时加 <code>--no-backfill</code> 可选择只等正式轮次。</p>
+        <details><summary>回填、转正和队龄</summary><ul>
           <li><b>默认接受回填。</b>前排还在凑卡时，可以先用空卡。临时回填照计卡时，可继续占本人一个计时名额攒队龄，同档保障尚未开始。</li>
           <li><b>收回借出的卡就能让前排作业开工时，需交还。</b>前排能用别的卡时，你可以继续。轮到你的作业正式使用当前这组卡时，原进程继续运行，同档保障从此时起算。</li>
-          <li>只想等正式轮次，提交时加 <code>--no-backfill</code>。</li>
-        </ul>
+        </ul></details>
         <h3>同档多人在等时，谁先获得机会？</h3>
         <p>先恢复在正式保障期间被高档抢占的作业，让它用完剩余保障。普通队里，等得久、近期用得少、当前持卡少的人得分较高。普通单卡在释放时按公平分和交互让位规则排。两卡起可提前为整组留位。用 <code>{{example:show}}</code> 看自己的排队分和阻塞原因，反馈时附上 JobID。</p>
-        <p>脚本作业本轮已能正式开工，才可能为同档交互作业让位。每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多份同档交互作业按公平分排，已为前面作业预留的整组卡继续保留。</p>
+        <p>同档交互作业可以让即将开工的脚本作业稍等。已经开始的同档保障仍然有效。</p>
+        <details><summary>交互让位次数与个人上限</summary><p>每份脚本作业全程最多让 <span data-rule="deferrals">—</span> 次，其中同一用户在滚动 <span data-rule="window_hours">—</span> 小时内最多让它推迟 <span data-rule="user_deferrals">—</span> 次。一次交互推迟多份脚本作业时逐份计数。多份同档交互作业按公平分排，已为前面作业预留的整组卡继续保留。</p>
         <dl class="guide-limits" id="limits">
           <div><dt>未结束作业</dt><dd><b id="limit-total">—</b> 份<small>各档的运行和排队合计</small></dd></div>
           <div><dt>同时运行</dt><dd><b id="limit-running">—</b> 份<small>按作业份数计算</small></dd></div>
           <div><dt>可积攒队龄</dt><dd><b id="limit-aging">—</b> 份<small>等待、待接单及临时用卡共用计时名额</small></dd></div>
-        </dl>
+        </dl></details>
         <details class="guide-score"><summary>查看普通队列的排队分</summary>
           <p><code id="score">等待本站公式</code></p>
           <dl class="guide-terms">
@@ -97,18 +99,48 @@
       </article>
       <article id="guide-recovery">
         <h2>抢占与接续</h2>
-        <p>被抢占且仍有运行时间的脚本作业会自动重新排队。再次获配时，系统沿用原 JobID，在原提交目录执行同一条命令。需要保留进度时，请让这条命令能从最近一次完整检查点继续。</p>
+        <div class="scroll"><!--outcomes--><table>
+<thead>
+<tr>
+<th>作业停止原因</th>
+<th>接下来会怎样</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>脚本作业被抢占，还有剩余时间</td>
+<td>自动重新排队。再次获配后沿用原 JobID，在原提交目录执行同一命令。</td>
+</tr>
+<tr>
+<td>交互作业被收回</td>
+<td>会话结束，需要时重新申请。</td>
+</tr>
+<tr>
+<td>达到运行时限</td>
+<td>作业结束。如需继续，重新提交并调整时限。</td>
+</tr>
+<tr>
+<td>主存严重不足，系统终止作业</td>
+<td>不会自动重新排队。减少并行进程或批量大小后重新提交。</td>
+</tr>
+<tr>
+<td>自行取消或程序正常退出</td>
+<td>作业结束。</td>
+</tr>
+</tbody>
+</table>
+<!--/outcomes--></div>
+        <p>用 <code>{{example:show}}</code> 核对终止原因。主存压力终止没有设备抢占的保存宽限。请定期保存检查点，让原命令能从最近一次完整检查点继续。</p>
         <!--images--><p>镜像作业重新获配时会创建新容器，详见<a href="/images.html#resume">抢占后使用哪个容器</a>。</p><!--/images-->
-        <p>Slurm 确认发出 <code>SIGUSR1</code> 后，脚本作业最多有 <span id="save-grace">—</span> 秒保存退出，自己的硬截止更早就按较早者。定期保存的程序可读最近一份完整检查点，无状态作业可直接重跑。单文件检查点写入同目录临时文件，写完再原子改名。</p>
+        <details><summary>设备抢占的保存宽限和重新排队顺序</summary><p>Slurm 确认发出 <code>SIGUSR1</code> 后，脚本作业最多有 <span id="save-grace">—</span> 秒保存退出，自己的硬截止更早就按较早者。定期保存的程序可读最近一份完整检查点，无状态作业可直接重跑。单文件检查点写入同目录临时文件，写完再原子改名。</p>
         <table class="guide-table">
           <thead><tr><th scope="col">交还设备时</th><th scope="col">接下来怎样排</th></tr></thead>
           <tbody>
             <tr><th scope="row">正式保障内被高档打断</th><td>回同档优先恢复队，补足原余额。</td></tr>
             <tr><th scope="row">正式保障已用完</th><td>回同档普通队，重新积攒本轮有效队龄。</td></tr>
             <tr><th scope="row">交还临时回填的卡</th><td>保留已积攒的有效队龄，实际卡时照记。</td></tr>
-            <tr><th scope="row">交互作业被抢占</th><td>会话结束，需要时重新申请。</td></tr>
           </tbody>
-        </table>
+        </table></details>
       </article>
       <article id="guide-remote"><h2>远程终端与自动化</h2>
         <p>在个人电脑上将 <code>my-server</code> 换成 SSH 别名，<code>JOBID</code> 换成获配的作业编号。第一行打开终端，第二行只运行一条命令，适合脚本和自动化工具。</p>
@@ -117,9 +149,9 @@ ssh my-server '{{example:connect}} -- python -V'</code></pre>
         <p>如需为单条命令分配终端，使用 <code>ssh -t</code> 并在 <code>connect JOBID</code> 后加 <code>--tty</code>。查看宿主作业中的设备可用 <code>{{example:connect}} --host -- npu-job devices</code>。</p>
       </article>
       <article id="guide-web">
-        <h2>查看网页</h2>
+        <details id="port-forward"><summary>查看网页与 SSH 端口转发</summary>
         <pre><code id="tunnel">ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 &lt;user&gt;@&lt;ip&gt;</code></pre>
-        <p>换成自己的登录目标，非 22 端口在 <code>ssh</code> 后加 <code>-p 端口</code>。打开 <code id="local-url">http://127.0.0.1:8788/</code>。</p>
+        <p>换成自己的登录目标，非 22 端口在 <code>ssh</code> 后加 <code>-p 端口</code>。打开 <code id="local-url">http://127.0.0.1:8788/</code>。</p></details>
       </article>
     </div>
   </div>

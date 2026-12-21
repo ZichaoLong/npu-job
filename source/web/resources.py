@@ -122,7 +122,8 @@ def project(data, display_name_label=None, columns=()):
         partial=sources(data.get("partial")),
         pending_sources=sources(data.get("pending_sources")),
         volumes=[
-            dict(name=label(v["name"]), free=number(v["free"]), total=number(v["total"]))
+            dict(name=label(v["name"]), free=number(v["free"]), total=number(v["total"]),
+                 **({"detail": True} if v.get("detail") is True else {}))
             for v in data.get("volumes", [])
         ],
     )
