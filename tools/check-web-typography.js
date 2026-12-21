@@ -3,6 +3,9 @@ async page => {
     const base = await page.evaluate(() => location.origin);
     const paths = await page.locator('header nav a').evaluateAll(nodes => nodes.map(a => a.pathname));
     const checks = [];
+    await page.goto(base + '/index.html');
+    await page.evaluate(() => { location.hash = 'guide-web'; });
+    await page.locator('#port-forward[open]').waitFor();
     await page.goto(base + '/rules.html#topic-3');
     await page.locator('#topic-3[open]').waitFor();
     const opened = page.locator('article.topic details[open]');
@@ -11,6 +14,9 @@ async page => {
     if (await opened.count() !== 7) throw Error('Expand all topics');
     await page.locator('#toggle-topics').click();
     if (await opened.count()) throw Error('Collapse all topics');
+    await page.locator('aside a[href="#topic-3"]').click();
+    if (await opened.count() !== 1) throw Error('Repeated topic link');
+    await page.locator('#topic-3 summary').click();
     await page.evaluate(() => dispatchEvent(new Event('beforeprint')));
     if (await opened.count() !== 7) throw Error('Cannot print hidden topics');
     await page.evaluate(() => dispatchEvent(new Event('afterprint')));

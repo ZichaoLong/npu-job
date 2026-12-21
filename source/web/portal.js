@@ -1,14 +1,17 @@
 'use strict';
 (() => {
-  const here = location.hash;
-  if (['/', '/index.html'].includes(location.pathname) && /^#guide(?:-[a-z-]+)?$/.test(here)) {
+  function oldGuideLink() {
+    const here = location.hash;
+    if (!['/', '/index.html'].includes(location.pathname) || !/^#guide(?:-[a-z-]+)?$/.test(here)) return false;
     const target =
       here === '#guide-image' && document.querySelector('nav a[href="/images.html"]')
         ? '/images.html'
         : '/guide.html' + (here === '#guide' ? '' : here);
     location.replace(target);
-    return;
+    return true;
   }
+  if (oldGuideLink()) return;
+  window.addEventListener('hashchange', oldGuideLink);
   const header = document.querySelector('header');
   const measure = () => document.documentElement.style.setProperty('--header', header.offsetHeight + 'px');
   measure();
@@ -72,6 +75,11 @@
     if (target?.id === 'guide-web') document.getElementById('port-forward').open = true;
   }
   window.addEventListener('hashchange', reveal);
+  // A second click on a collapsed topic with the same hash has no hashchange.
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (link && link.hash === location.hash) reveal();
+  });
   reveal();
   if (location.hash && performance.getEntriesByType('navigation')[0]?.type !== 'back_forward') {
     const heading = document.getElementById(location.hash.slice(1));

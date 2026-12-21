@@ -1,5 +1,6 @@
 """Check allocation and terminal selection at the user CLI boundary."""
 import contextlib
+import errno
 import io
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import fixture
 import cli
+import devices
 
 
 class SubmitCLI(unittest.TestCase):
@@ -31,6 +33,25 @@ class SubmitCLI(unittest.TestCase):
                 self.assertEqual(command, [])
                 self.assertFalse({"SLURM_JOB_ID", "SLURM_JOBID", "SLURM_JOB_QOS"} & env.keys())
                 self.assertEqual((env["SLURM_CONF"], env["TRAIN_CONFIG"]), (parent["SLURM_CONF"], "work.toml"))
+
+    def test_busy_devices_preserve_the_grant_but_do_not_infer_runtime_ids(self):
+        for errors in ([OSError(errno.EBUSY, "busy"), PermissionError()], [OSError(errno.EIO, "I/O")]):
+            output = io.StringIO()
+            with patch.object(devices, "membership", return_value="/test"), \
+                    patch.object(devices, "task_job", return_value=71), \
+                    patch.dict(devices.SITE, devices=2), \
+                    patch.object(Path, "read_text", return_value=f"{os.getuid()} 0 3"), \
+                    patch.object(os, "open", side_effect=errors), \
+                    patch.object(devices, "show_runtime_ids") as runtime, contextlib.redirect_stdout(output):
+                if errors[0].errno == errno.EIO:
+                    with self.assertRaises(OSError):
+                        devices.devices()
+                else:
+                    devices.devices()
+                    self.assertIn("job host IDs 0,1", output.getvalue())
+                    self.assertIn("busy Device 0", output.getvalue())
+                    self.assertNotIn("step host IDs", output.getvalue())
+                runtime.assert_not_called()
 
     def test_gateway_uses_the_parsed_job_type(self):
         for args, pty in ((["submit", "--interactive", "--npus", "1"], "-tt"),

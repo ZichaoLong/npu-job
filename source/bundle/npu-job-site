@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0", "2.4.0": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0", "2.4.0": "1.0.0", "2.5.0": "1.0.0"}
 OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
 OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 MIGRATION_GATE = "cgroup-v2-" + VERSION
@@ -334,7 +334,7 @@ class Install:
         # These files are loaded per command or HTTP request. A presentation-only
         # update of the same policy can run while allocations are active.
         client_files = {LIB + "/" + name for name in (
-            "arguments.py", "cli.py", "guide.py", "completion.py", "admin.py", "web/index.html", "web/rules.html", "web/style.css", "web/web.js")}
+            "arguments.py", "cli.py", "devices.py", "guide.py", "completion.py", "admin.py", "web/index.html", "web/rules.html", "web/style.css", "web/web.js")}
         client_files.update(("/etc/bash_completion.d/npu-job", "/usr/local/share/npu-job.md"))
         # Portal modules are imported on startup. A new snapshot writer runs
         # on the next timer tick. Neither needs a scheduler or watchdog stop.
