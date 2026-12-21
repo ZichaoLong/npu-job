@@ -17,7 +17,7 @@ import time
 from policy import ALL, GUARANTEE, GRACE_SECONDS, MAX_JOBS, MAX_RUNNING, START_REVIEW_SECONDS, OCCUPIED, Job, Policy, ids, public_rules, qos_name
 
 from native_jobs import TERMINAL, rows
-from settings import SITE
+from settings import SITE, current_epoch
 from common import BASE, BIN, POLICY_VERSION, RUN, dispatch_lock, publish
 import node
 import reporting
@@ -60,6 +60,9 @@ class Service:
         self.db.execute("CREATE TABLE IF NOT EXISTS event (seq INTEGER PRIMARY KEY, at REAL, kind TEXT, job TEXT, data TEXT)")
         self.db.execute("CREATE INDEX IF NOT EXISTS job_outcomes ON event(job,seq) WHERE kind IN ('memory_stop','start')")
         saved=self.db.execute("SELECT data FROM state WHERE id=1").fetchone()
+        self.db.execute("CREATE INDEX IF NOT EXISTS job_events ON event(job,seq)")
+        self.histories = {}
+        self.epoch = current_epoch()
         self.p=Policy.load(json.loads(saved[0])) if saved else Policy(time.time())
         self.events=[]
         self.observation = None
@@ -113,6 +116,18 @@ class Service:
                     if action.startswith("pressure/") and uid == 0:
                         self.pressure_stop(action,key)
                         connection.send(b"OK")
+                        continue
+                    if action.startswith("history/"):
+                        offset = int(action.split("/")[1])
+                        if offset < 0 or not re.fullmatch(r"[0-9]+(?:_[0-9]+)?", key):
+                            raise ValueError("invalid history request")
+                        info = self.history(key)
+                        if info["uid"] is None or uid not in (0, info["uid"]):
+                            connection.send(b"{}")
+                        else:
+                            chunk = info["runs"][offset:offset+64]
+                            connection.send(json.dumps(dict(info, runs=chunk, epoch=self.epoch,
+                                total=len(info["runs"])), ensure_ascii=False).encode())
                         continue
                     if action == "memory-info":
                         row = self.db.execute("SELECT kind, data FROM event WHERE job=? AND kind IN ('memory_stop','start') ORDER BY seq DESC LIMIT 1", (key,)).fetchone()
@@ -172,10 +187,20 @@ class Service:
         data.setdefault("qos",qos(j))
         self.events.append((self.p.now,kind,j.key,json.dumps(data,sort_keys=True)))
 
+    def history(self, key):
+        if key in self.histories:
+            return self.histories[key]
+        value = reporting.run_history(self.db, key)
+        if key in self.p.jobs:
+            self.histories[key] = value
+        return value
+
     def save(self):
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO state(id,data) VALUES(1,?)",(json.dumps(self.p.dump()),))
             self.db.executemany("INSERT INTO event(at,kind,job,data) VALUES(?,?,?,?)",self.events)
+        for _, _, key, _ in self.events:
+            getattr(self, "histories", {}).pop(key, None)
         self.events.clear()
 
     def grant(self,j,expires):
@@ -227,6 +252,7 @@ class Service:
         cmd("scontrol","release",j.key)
 
     def check_receipt(self,j,record):
+        node.check_epoch(record)
         if (record["job"],record["gen"],record["uid"],record["mask"],record.get("attempt",0))!=(
                 j.native,j.restarts,j.uid,j.mask,j.attempt):
             raise RuntimeError(f"Job {j.key} node receipt disagrees with dispatch attempt {j.attempt}")
@@ -449,7 +475,7 @@ class Service:
             if j.state=="saving" and not j.notified:
                 stop=node.NODE/"stops"/node.stamp(j.native,j.restarts)
                 if stop.exists():
-                    saved=json.loads(stop.read_text())
+                    saved=node.check_epoch(json.loads(stop.read_text()))
                     if saved.get("attempt")==j.attempt and saved.get("request")==j.reason:
                         self.confirm_notice(j,saved["issued_at"],saved["at"])
             if j.state=="starting" and (receipt or active.exists()):
@@ -485,7 +511,11 @@ class Service:
                     again=True
                 if j.state in OCCUPIED:
                     self.ungrant(j)
-                self.log("release",j,mask=j.mask,remaining=j.remaining,held=j.held,again=again,status=state,usage=p.usage.get(j.uid,0),
+                cause = ("到达时限" if j.reason=="hard" else "已取消" if j.reason=="cancel" else
+                         j.return_reason if recalled else "收到通知后保存退出" if voluntary_checkpoint else
+                         "Slurm 重排" if again else "")
+                self.log("release",j,mask=j.mask,remaining=j.remaining,held=j.held,again=again,
+                         confirmed=gen if state=="PENDING" else j.restarts,cause=cause,status=state,usage=p.usage.get(j.uid,0),
                          age=j.age,receipt_end=receipt["end"] if receipt else None)
                 p.release(j,again)
                 if again:
@@ -589,7 +619,10 @@ class Service:
                                     state=other.state,condition=f"{qos(other)} 作业{condition}"))
             next_queue=("交互结束" if j.interactive else "按保障余额优先恢复" if j.remaining>0 and j.award>=0 else
                         "普通队，保留累计有效队龄" if j.loan else "普通队，新一轮队龄")
-            items.append(dict(key=j.key,user=pwd.getpwuid(j.uid).pw_name,uid=j.uid,tier=j.tier,mode=j.mode,
+            history = self.history(j.key)
+            confirmed = j.awaiting_generation if j.awaiting_generation >= 0 else j.restarts
+            items.append(dict(requeues=confirmed, runs=history["runs"][-20:], total=len(history["runs"]),
+                key=j.key,user=pwd.getpwuid(j.uid).pw_name,uid=j.uid,tier=j.tier,mode=j.mode,
                 state=j.state,mask=j.mask,previous=j.previous,fixed=j.fixed,n=j.n,loan=j.loan,
                 allocation_state={"pending":"等待","restore":"等待补保障","starting":"待节点接单",
                                   "saving":"保存交还","ending":"交还设备",
@@ -608,7 +641,7 @@ class Service:
                 age_reason=("正在积累" if j.key in aging else "等待原生重排确认" if j.awaiting_generation>=0 else "已占满四个计时名额" if j.eligible and (j.state=="pending" or (j.loan and j.award<0)) else "暂停"),
                 budget=None if math.isinf(j.budget()) else j.budget(),
                 deadline=j.deadline,award=j.award,restarts=j.restarts,entered=j.entered))
-        publish(RUN/"queue.json",json.dumps(dict(at=p.now,frozen=p.frozen,offline=ids(p.offline),
+        publish(RUN/"queue.json",json.dumps(dict(at=p.now,epoch=self.epoch,frozen=p.frozen,offline=ids(p.offline),
                 cluster=SITE["cluster"],node=SITE["node"],device_count=SITE["devices"],version=POLICY_VERSION,rules=public_rules(),pause_reason=self.block_reason if p.frozen else "",jobs=items),ensure_ascii=False))
 
     def tick(self):

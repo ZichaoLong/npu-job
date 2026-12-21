@@ -78,6 +78,20 @@ class ImageJob(unittest.TestCase):
             self.assertTrue(any(x.endswith(":/run/npu-job:ro") for x in argv))
         self.assertEqual(c.lookup("9")["attempt"], 2)
 
+    def test_same_id_after_reset_is_independent(self):
+        with patch.object(c,"current_epoch",return_value="initial"):
+            token=self.request("--interactive","--keep")
+            c.register(token,"1")
+            self.assertTrue(c.lookup("1")["keep"])
+        with patch.object(c,"current_epoch",return_value="b"*32):
+            self.assertIsNone(c.lookup("1"))
+            with self.assertRaisesRegex(ValueError,"归零"):
+                c.register(token,"1")
+            c.register(self.request(),"1")
+            self.assertFalse(c.lookup("1")["keep"])
+        with patch.object(c,"current_epoch",return_value="initial"):
+            self.assertTrue(c.lookup("1")["keep"])
+
     def test_keep_and_arguments(self):
         with self.assertRaises(ValueError):
             self.request("--keep")

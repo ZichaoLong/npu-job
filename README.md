@@ -9,7 +9,7 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 | 调度偏好、公平性和详细规则 | [两层产品设计](manuals/design.md) |
 | 准备驱动、设备权限，选择 CPU 和主存策略 | [主机设置](manuals/host.md) |
 | 安装、启动、卸载原生 Slurm 和 NPU Job | [安装手册](source/bundle/README.md) |
-| 准入、备份、恢复和维护已有部署 | [管理员手册](manuals/admin.md) |
+| 准入、备份、归零、恢复和维护已有部署 | [管理员手册](manuals/admin.md) |
 | 修改规则、验收驱动或发布新版本 | [开发与维护](MAINTENANCE.md) · [验收指南](manuals/verification.md) |
 
 ## 部署范围
@@ -23,9 +23,9 @@ NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚
 从 [GitHub Releases](https://github.com/ZichaoLong/npu-job/releases/latest) 下载发行归档和同名 SHA-256 文件，或在对应标签的干净克隆中生成离线发行包。构建归档需要 Python 3.9+、GNU tar 和 gzip。
 
 ```bash
-git checkout v2.5.1
+git checkout v2.6.0
 python3 -B source/bundle/build.py dist
-(cd dist && sha256sum -c npu-job-site-2.5.1.tar.gz.sha256)
+(cd dist && sha256sum -c npu-job-site-2.6.0.tar.gz.sha256)
 ```
 
 管理员在独立目录解包，按主机设置手册准备驱动、ACL、MUNGE 和 MariaDB，把 `profiles/standalone.json` 复制为部署清单并填写实际值。在解包目录运行以下命令。安装器启动服务，`verify` 核对 Slurm、设备授权和网页快照。

@@ -17,11 +17,13 @@ npu-job submit -n 2 -- python ./train.py
 | 申请指定的整组设备 | `npu-job submit --device-ids 0,3 -- python ./train.py` |
 | 提交交互作业，获配一张卡后打开 Bash | `npu-job submit --interactive` |
 | 查看设备与队列 | `npu-job status`、`npu-job queue --watch` |
-| 看作业的名次、保障余额和阻塞原因 | `npu-job show JOBID` |
+| 看运行记录、名次、保障余额和阻塞原因 | `npu-job show JOBID` |
 | 进入本人已获配的作业 | `npu-job connect JOBID` |
 | 暂停排队、恢复排队、取消作业 | `npu-job hold JOBID`、`npu-job resume JOBID`、`npu-job cancel JOBID` |
 
 用提交返回的编号替换 `JOBID`，或在 Bash 按 Tab 补全。用 `npu-job help 命令` 查看参数和示例。省略卡数默认申请一张。指定多个 Device 会等整组齐备。在作业终端里用 `npu-job devices` 核对宿主 ID 和应用所见的本地编号。
+
+脚本作业重排后继续用原编号。各次运行向同一份默认日志追加输出，提交结果会提示日志名。管理员归零后编号会重新使用，请用新提交返回的编号查看或取消作业。
 
 交互提交有独立 JobID，等卡时可以在另一终端查看详情。等到 10 分钟仍未启动时可以继续等，也可按 Ctrl-C 取消。获配后输入 `exit` 结束交互作业。如果已有合适的运行作业，`connect` 在该作业内另开终端，共用它的卡和时限。退出附加终端后，原作业继续运行。
 
@@ -76,7 +78,7 @@ npu-job submit -n 2 -- python ./train.py
 
 | 作业停止原因 | 接下来会怎样 |
 |---|---|
-| 脚本作业被抢占，还有剩余时间 | 自动重新排队。再次获配后沿用原 JobID，在原提交目录执行同一命令。 |
+| 脚本作业被抢占，还有剩余时间 | 自动重新排队，沿用原 JobID。再次获配后在原提交目录执行同一命令。用 npu-job show JOBID 查看历次运行。 |
 | 交互作业被收回 | 会话结束，需要时重新申请。 |
 | 达到运行时限 | 作业结束。如需继续，重新提交并调整时限。 |
 | 主存严重不足，系统终止作业 | 不会自动重新排队。减少并行进程或批量大小后重新提交。 |

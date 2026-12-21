@@ -12,6 +12,8 @@ function ids(mask) {
 }
 const span = seconds => seconds == null || seconds < 0 ? '不限' : seconds < 60 ? Math.round(seconds)+'s' : seconds < 3600 ? (seconds/60).toFixed(1)+'m' : (seconds/3600).toFixed(1)+'h';
 const stateName = j => j.allocation_state || ({pending:'等待',restore:'补保障',starting:'待节点接单',running:j.loan?'临时回填':'正式持卡',saving:'保存',ending:'交还'})[j.state]||j.state;
+const runState = j => stateName(j)+(j.requeues?' · 重排 '+j.requeues+' 次':'');
+const runDate = at => at ? new Date(at*1000).toLocaleString('zh-CN',{hour12:false}) : '至今';
 const preferenceText = job => (job.preference_reason || '').replace('，脚本 ', '，脚本作业 ');
 function guaranteeText(job) {
     const remaining = job.award >= 0 ? (job.tier === 1 ? '不限' : span(job.remaining)) : '';
@@ -30,7 +32,7 @@ function renderJobs() {
         id.type='button'; id.addEventListener('click',()=>{selected=j.key;renderDetail();});
         const cell=document.createElement('td');cell.append(id);row.append(cell);
         const waiting = [j.rank ? j.lane+'队 #'+j.rank : '', j.reason,j.interactive?preferenceText(j):(j.deferrals?'交互让位 '+j.deferrals+'/'+q.rules.deferrals:'')].filter(Boolean).join(' · ');
-        for (const value of [j.user,j.qos,j.interactive?'交互':'脚本作业',stateName(j),ids(j.mask||j.fixed).join(', ')||'任意 '+j.n,guaranteeText(j),waiting||'—']) row.append(textNode('td',value));
+        for (const value of [j.user,j.qos,j.interactive?'交互':'脚本作业',runState(j),ids(j.mask||j.fixed).join(', ')||'任意 '+j.n,guaranteeText(j),waiting||'—']) row.append(textNode('td',value));
         table.append(row);
     }
     byId('empty').hidden=jobs.length>0;
@@ -45,7 +47,8 @@ function renderDetail() {
     const list=byId('detailFields');list.replaceChildren();
     const rules=latest.queue.rules, user=job.user_counts;
     const fields=[
-        ['状态',stateName(job)+' · '+(job.interactive?'交互':'脚本作业')+' · '+(job.backfill?'接受回填':'关闭回填')],
+        ['状态',runState(job)+' · '+(job.interactive?'交互':'脚本作业')+' · '+(job.backfill?'接受回填':'关闭回填')],
+        ...(job.submitted ? [['提交时间',runDate(job.submitted)]] : []),
         [job.state==='starting'?'启动预留':'分配与请求',ids(job.mask).join(', ')||'等待 '+(ids(job.fixed).join(', ')||'任意 '+job.n)],
         ['上次 Device',ids(job.previous).join(', ')||'—'],
         ...(user && 'current_guarantee' in user ? [['此用户的保障','当前 '+(user.current_guarantee||'无')+' · 下轮首选 '+(user.next_preference||'无')]] : []),
@@ -63,7 +66,18 @@ function renderDetail() {
         ...(job.retry_at>latest.queue.at ? [['下次启动复查',asTime(job.retry_at)]] : []),
         ['交还后',job.next_queue||'—']
     ];
-    for(const [name,value] of fields) list.append(textNode('dt',name),textNode('dd',value));
+    if (job.runs?.length) {
+        const panel=document.createElement('details');
+        panel.open=expanded.get(job.key) ?? (job.runs.length<=3);
+        panel.append(textNode('summary','共 '+job.total+' 次'+(job.total>job.runs.length?'，最近 '+job.runs.length+' 次':'')+'运行'));
+        for (const run of job.runs) panel.append(textNode('div','第 '+run.number+' 次 · '+runDate(run.start)+' — '+runDate(run.end)+' · Device '+ids(run.mask).join(',')+' · '+run.reason));
+        if (job.total>job.runs.length) panel.append(textNode('div','本人用 npu-job show '+job.key+' 查看全部记录'));
+        panel.addEventListener('toggle',()=>{if(panel.isConnected) expanded.set(job.key,panel.open);});
+        fields.splice(2,0,['运行记录',panel]);
+    }
+    for(const [name,value] of fields) if (value instanceof Node) {
+        const cell=document.createElement('dd'); cell.append(value); list.append(textNode('dt',name),cell);
+    } else list.append(textNode('dt',name),textNode('dd',value));
 }
 function renderGuide(rules, webPort) {
     const port = webPort || 8788;
@@ -97,7 +111,9 @@ function renderGuide(rules, webPort) {
         el.textContent=Number.isFinite(value)?value:'—';
     });
 }
+const expanded = new Map();
 function render(data) {
+    if (latest && data.queue.epoch!==latest.queue.epoch) { selected=null; expanded.clear(); }
     statusFailed=false;
     latest=data;
     const q=data.queue,h=data.hardware,count=q.device_count,active=q.jobs.filter(j=>j.mask),holders=new Map();

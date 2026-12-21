@@ -26,8 +26,9 @@
         <pre><code>{{example:status}}
 {{example:queue}}
 {{example:show}}</code></pre>
-        <p>用返回的作业编号替换 <code>JOBID</code>。查看详情可了解等待原因和保障余额。用 <code>{{example:cancel}}</code> 取消作业。</p>
-        <details><summary>指定设备、暂停与恢复排队</summary>
+        <p>用返回的作业编号替换 <code>JOBID</code>。点击编号查看历次运行、等待原因和保障余额。用 <code>{{example:cancel}}</code> 取消作业。</p>
+        <details><summary>日志、指定设备和暂停排队</summary>
+        <p>脚本作业重排后继续用原编号，输出追加到同一份默认日志，提交结果会提示日志名。管理员归零后编号会重新使用，请核对新提交返回的编号。</p>
         <p>需要特定设备时，把 <code>-n 2</code> 换成 <code>--device-ids 0,3</code>。这份申请会等到整组设备可用。Bash 中可按 Tab 补全 JobID，用 <code>npu-job help show</code> 查看用法。用 <code>npu-job hold JOBID</code> 暂停本人排队，<code>npu-job resume JOBID</code> 恢复。</p></details>
       </article>
       <article id="guide-connect">
@@ -109,7 +110,7 @@
 <tbody>
 <tr>
 <td>脚本作业被抢占，还有剩余时间</td>
-<td>自动重新排队。再次获配后沿用原 JobID，在原提交目录执行同一命令。</td>
+<td>自动重新排队，沿用原 JobID。再次获配后在原提交目录执行同一命令。用 npu-job show JOBID 查看历次运行。</td>
 </tr>
 <tr>
 <td>交互作业被收回</td>

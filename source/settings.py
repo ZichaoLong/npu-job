@@ -59,3 +59,17 @@ def validate_site(profile):
 
 
 SITE = read_site() if CONFIG.exists() else defaults()
+
+
+EPOCH_FILE = Path("/var/lib/npu-job-scheduler/public/epoch")
+
+
+def current_epoch():
+    """Unmodified installations use the original namespace until their first reset."""
+    try:
+        value = EPOCH_FILE.read_text().strip()
+    except FileNotFoundError:
+        return "initial"
+    if not re.fullmatch("[0-9a-f]{32}", value):
+        raise ValueError("invalid scheduler epoch")
+    return value

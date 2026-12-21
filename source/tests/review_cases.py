@@ -114,6 +114,8 @@ class ReviewCases(unittest.TestCase):
                     self.assertIsNone(policy.decide())
                     backend = service.Service.__new__(service.Service)
                     backend.p = policy
+                    backend.histories = {k: {"runs": []} for k in policy.jobs}
+                    backend.epoch = "initial"
                     with patch.object(service, "publish") as publish:
                         backend.queue()
                     snapshot = json.loads(publish.call_args.args[1])

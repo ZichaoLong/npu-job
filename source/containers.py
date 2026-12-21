@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from adapters.cann import data_device, device_paths
-from settings import SITE
+from settings import SITE, current_epoch
 from unified import membership, task_job
 
 CONFIG = Path("/etc/npu-job/containers.json")
@@ -117,7 +117,7 @@ def request(args, command):
     private = any(row.split() == ["sha256:" + iid, "false"] for row in stores.splitlines())
     data = dict(image=args.image, image_id=iid, interactive=args.interactive, keep=args.keep,
                 private=private, volumes=mounts, workdir=args.workdir, command=command,
-                created=time.time(), token=token, uid=os.getuid())
+                epoch=current_epoch(), created=time.time(), token=token, uid=os.getuid())
     if args.keep:
         save(root / "config.json", commit_config(image.get("Config") or {}))
     save(root / "request.json", data)
@@ -132,21 +132,32 @@ def pin(token):
     return "localhost/npu-job-pin:" + token
 
 
+def job_index(job, epoch):
+    if epoch == "initial":
+        return STATE / "jobs" / job
+    return STATE / "epochs" / epoch / "jobs" / job
+
+
 def register(token, job):
     root = directory(token)
     if not job.isdecimal():
         raise ValueError("invalid job ID")
+    epoch = current_epoch()
+    if json.loads((root / "request.json").read_text()).get("epoch", "initial") != epoch:
+        raise ValueError("调度历史已经归零，请重新提交镜像作业")
     save(root / "job", job)
-    save(STATE / "jobs" / job, token)
+    save(job_index(job, epoch), token)
 
 
 def lookup(job):
     if not job.isdecimal() or not os.getuid():
         return None
     try:
-        root = directory(json.loads((STATE / "jobs" / job).read_text()))
+        epoch = current_epoch()
+        root = directory(json.loads(job_index(job, epoch).read_text()))
         data = json.loads((root / "request.json").read_text())
-        if data["uid"] != os.getuid() or json.loads((root / "job").read_text()) != job:
+        if (data.get("epoch", "initial") != epoch or data["uid"] != os.getuid()
+                or json.loads((root / "job").read_text()) != job):
             return None
         result = {k: data[k] for k in ("image", "image_id", "interactive", "keep")}
         result["job"] = job

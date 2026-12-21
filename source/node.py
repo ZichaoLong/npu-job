@@ -13,12 +13,18 @@ import sys
 import time
 
 from adapters.cann import parse_devices
-from settings import SITE
+from settings import SITE, current_epoch
 from unified import membership, scope, task_job, tasks
 from common import BASE, POLICY_VERSION, publish
 
 NODE = BASE / "private/node"
 HEARTBEAT=Path("/run/npu-job-watchdog.heartbeat")
+
+def check_epoch(item):
+    if item.get("epoch", "initial") != current_epoch():
+        raise RuntimeError("allocation belongs to a different scheduler epoch")
+    return item
+
 
 def boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -34,7 +40,7 @@ def stamp(native, generation):
 
 def plan(native, generation, uid, mask, budget, attempt=0):
     key=stamp(native,generation)
-    write(NODE/"plans"/key,dict(job=native,gen=generation,uid=uid,mask=mask,policy_version=POLICY_VERSION,
+    write(NODE/"plans"/key,dict(epoch=current_epoch(),job=native,gen=generation,uid=uid,mask=mask,policy_version=POLICY_VERSION,
                                  attempt=attempt,budget=-1 if math.isinf(budget) else budget))
 
 
@@ -60,8 +66,8 @@ def withdraw_plan(native, generation, grant_path, attempt=None):
 def save_deadline(native, generation, deadline, **receipt):
     path=NODE/"stops"/stamp(native,generation)
     if path.exists():
-        deadline=min(deadline,json.loads(path.read_text())["at"])
-    write(path,dict(at=deadline,**receipt))
+        deadline=min(deadline,check_epoch(json.loads(path.read_text()))["at"])
+    write(path,dict(epoch=current_epoch(),at=deadline,**receipt))
 
 def withdraw_deadline(native, generation):
     key = stamp(native, generation)
@@ -77,7 +83,7 @@ def active():
     items=[]
     for path in (NODE/"active").glob("[0-9]*"):
         try:
-            items.append(json.loads(path.read_text()))
+            items.append(check_epoch(json.loads(path.read_text())))
         except FileNotFoundError:
             continue
     return items
@@ -89,11 +95,12 @@ def local_start(native, gen, uid, started, sluid):
         fcntl.flock(lock,fcntl.LOCK_EX)
         path=NODE/"active"/key
         if path.exists():
-            existing=json.loads(path.read_text())
+            existing=check_epoch(json.loads(path.read_text()))
             if (existing.get("native_start"),existing.get("sluid"))==(started,sluid):
                 return
             raise RuntimeError("unexpected duplicate generation")
         item=json.loads((NODE/"plans"/key).read_text())
+        check_epoch(item)
         if item.get("withdrawn") or item["uid"]!=uid or not 1<=item["mask"]< (1<<SITE["devices"]):
             raise RuntimeError("invalid dispatch identity")
         fields=(BASE/"grants"/str(native)).read_text().split()
@@ -173,6 +180,7 @@ def release_record(native,uid,gen,sluid,started,manual):
             if not path.exists():
                 continue
             r=json.loads(path.read_text())
+            check_epoch(r)
             if (r["job"],r["uid"])!=(native,uid):
                 continue
             if manual:
@@ -213,6 +221,9 @@ def finish(native,uid,gen,sluid=None,started=None,manual=False):
                 if (NODE/"released"/key).exists():
                     (NODE/"active"/key).unlink(missing_ok=True)
                     return
+                check_epoch(item)
+                if json.loads((NODE/"active"/key).read_text()) != item:
+                    raise RuntimeError("allocation changed before release")
                 item["end"]=time.time()
                 write(NODE/"released"/key,item)
                 (NODE/"active"/key).unlink(missing_ok=True)
@@ -233,13 +244,13 @@ def watch():
             stop=NODE/"stops"/key
             hard=(item["budget"]>=0 and time.monotonic()-item["anchor"]>=item["budget"])
             try:
-                saving=now>=json.loads(stop.read_text())["at"]
+                saving=now>=check_epoch(json.loads(stop.read_text()))["at"]
             except FileNotFoundError:
                 saving=False
             if hard or saving:
                 with (NODE/"allocation.lock").open("a") as lock:
                     fcntl.flock(lock,fcntl.LOCK_EX)
-                    if not hard and (not stop.exists() or now < json.loads(stop.read_text())["at"]):
+                    if not hard and (not stop.exists() or now < check_epoch(json.loads(stop.read_text()))["at"]):
                         continue
                     if (NODE/"active"/key).exists() and not (NODE/"released"/key).exists():
                         expired=NODE/"stops"/(key+".observed")

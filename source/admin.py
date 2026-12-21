@@ -15,7 +15,7 @@ import sys
 import time
 
 from arguments import build_parser, commands
-from settings import SITE
+from settings import SITE, current_epoch
 from common import BASE,BIN,RUN,dispatch_lock,publish
 from service import authorized,cmd,entitled,rows,TERMINAL
 from policy import MAX_AGING,MAX_JOBS,MAX_RUNNING,ids
@@ -163,7 +163,7 @@ def backup(folder):
         if CONTROL.exists():
             shutil.copy2(CONTROL,folder/"control.json")
         view=json.loads((RUN/"queue.json").read_text()) if (RUN/"queue.json").exists() else {}
-        metadata=dict(at=time.time(),cold=not native_controller_active(),jobs=[j["key"] for j in view.get("jobs",[])],
+        metadata=dict(at=time.time(),epoch=current_epoch(),cold=not native_controller_active(),jobs=[j["key"] for j in view.get("jobs",[])],
                       active=[f.name for f in (PRIVATE/"node/active").glob("[0-9]*")],
                       version=cmd("scontrol","--version").strip())
         publish(folder/"manifest.json",json.dumps(metadata),0o600)
@@ -178,6 +178,8 @@ def restore(folder):
     m=json.loads((folder/"manifest.json").read_text())
     if folder.stat().st_uid or folder.stat().st_mode & 0o077:
         raise ValueError("restore requires a root-owned private snapshot")
+    if m.get("epoch","initial") != current_epoch():
+        raise ValueError("cold backup belongs to a different scheduler epoch")
     if not m.get("cold"):
         raise ValueError("full restore requires a cold snapshot of the controller spool")
     if m["jobs"] or m["active"] or list((PRIVATE/"node/active").glob("[0-9]*")):
@@ -320,10 +322,19 @@ def main():
     if os.geteuid() != 0:
         sys.exit("管理操作需要 root 权限")
     action=args.action
-    with (PRIVATE/"admin.lock").open("a") as lock:
+    with contextlib.ExitStack() as stack:
+        if action=="reset":
+            import reset
+            install_lock=stack.enter_context((reset.REGISTRY/"lock").open("a"))
+            fcntl.flock(install_lock,fcntl.LOCK_EX)
+        lock=stack.enter_context((PRIVATE/"admin.lock").open("a"))
         fcntl.flock(lock,fcntl.LOCK_EX)
         config=json.loads(CONTROL.read_text()) if CONTROL.exists() else {}
-        if action=="report":
+        if (PRIVATE/"reset.json").exists() and action not in ("reset","report","accounts","status","preview","audit","recall"):
+            raise ValueError("请先完成 npu-job admin reset")
+        if action=="reset":
+            result=reset.execute(args,audit)
+        elif action=="report":
             if args.hours<=0:
                 p.error("--hours must be positive")
             end=time.time()
@@ -373,7 +384,7 @@ def main():
             if action in ("grant","revoke"): e=action=="grant"
             if action in ("open","close"): o=action=="open"
             result=save_account(args.user,tier,e,o)
-        if action not in ("status","preview","audit","report","accounts"):
+        if action not in ("status","preview","audit","report","accounts","reset"):
             with (PRIVATE/"admin.jsonl").open("a") as f:
                 print(json.dumps(dict(at=time.time(),action=action,args=vars(args),result=result)),file=f)
         print(json.dumps(result,ensure_ascii=False,indent=2))

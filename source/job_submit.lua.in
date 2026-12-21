@@ -41,16 +41,18 @@ local function read_gres(s)
 end
 
 function slurm_job_submit(d, partitions, submit_uid)
-    if line(base.."maintenance") then return reject("维护快照期间暂停提交 / maintenance snapshot") end
+    local gate = line(base.."maintenance")
+    if gate and gate ~= "reset trial" then return reject("维护期间暂停提交 / maintenance") end
     local uid=d.user_id
     local policy=line(base..string.format("user-%d",uid))
     if not policy then return reject("当前账户尚未开放 NPU 调度 / account not enrolled") end
     local tier, elevated, opened=policy:match("^(%d) (%d) (%d)$")
     if not tier then return reject("Invalid site account record") end
+    if gate and opened ~= "1" then return reject("当前账户尚未开放 NPU 调度") end
     tier=tonumber(tier)
     local ticket, opts=(d.comment or ""):match("^as1:([%x%-]+):([%w,%-]+)$")
     local ticket_path=nil
-    if opened ~= "1" and submit_uid ~= 0 then
+    if gate or (opened ~= "1" and submit_uid ~= 0) then
         if not ticket or #ticket ~= 48 or not ticket:match("^%x+$") then
             return reject("当前仅接受管理员登记的验收作业 / controlled tests only")
         end

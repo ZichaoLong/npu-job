@@ -60,6 +60,17 @@ def admin_commands(parser):
     report = add(group, "report", "汇总等待时间、抢占恢复、回填和设备用量")
     report.add_argument("--hours", type=int, default=168, metavar="HOURS", help="向前统计的小时数，默认 168")
     report.add_argument("--include-tests", action="store_true", help="统计范围包含历史试运行时段")
+    reset = add(group, "reset", "预览归档与归零，保留账户、QoS、设备配置及用户文件",
+                detail="默认仅预览。需排空队列，归档原有历史并重置近期公平卡时和编号。维护期间禁止提交。",
+                examples=("npu-job admin reset", "npu-job admin reset --apply TOKEN", "npu-job admin reset --archives"))
+    operations = reset.add_mutually_exclusive_group()
+    operations.add_argument("--apply", metavar="TOKEN", help="按预览凭据执行，现场变化后须重新预览")
+    operations.add_argument("--recover", action="store_true", help="在恢复开放前撤销中断的切换，或归档验收作业并恢复原批次")
+    operations.add_argument("--archives", action="store_true", help="列出归零归档和当前维护进度")
+    operations.add_argument("--check", metavar="ID", help="校验归档完整性并查看离线报表")
+    operations.add_argument("--open", action="store_true", help="完成核验后恢复原提交权限")
+    reset.add_argument("--hold", action="store_true", help="执行归零并保持禁提，供管理员核验")
+    reset.add_argument("--trial", action="store_true", help="与 --apply --hold 同用，仅接受一次性验收票据")
     add(group, "pause", "暂停发放新的设备分配")
     add(group, "resume", "恢复发放新的设备分配")
     for name, summary in (("drain", "停止向指定设备发放新分配"), ("undrain", "允许指定设备重新参与分配")):
@@ -96,11 +107,11 @@ def build_parser():
     submit.add_argument("-w", "--workdir", metavar="DIR", help="容器内的绝对工作目录")
     submit.add_argument("--keep", action="store_true", help="交互镜像作业退出后保留容器。用 show 查看 podman commit 保存命令")
     submit.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND",
-                        help="在 -- 后填写启动命令及参数。脚本作业重排后会再次执行这条命令")
+                        help="在 -- 后填写启动命令及参数。脚本作业重排后沿用 JobID 并再次执行这条命令")
     queue = add(group, "queue", "查看所有活动作业及等待原因")
     queue.add_argument("--watch", action="store_true", help="在终端每两秒刷新，按 Ctrl-C 退出")
     status = add(group, "status", "查看硬件占用与作业分配概览")
-    show = add(group, "show", "查看指定作业的名次、保障余额和阻塞原因")
+    show = add(group, "show", "查看作业的运行记录、名次、保障余额和阻塞原因")
     show.add_argument("job", metavar="JOBID", help=JOBID)
     for command in (queue, status, show):
         command.add_argument("--json", action="store_true", help="输出一次 JSON 快照")

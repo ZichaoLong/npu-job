@@ -9,7 +9,7 @@ from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "2.5.1"
+VERSION = "2.6.0"
 RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
 RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"
@@ -22,7 +22,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
 CLIENT = "guide arguments cli completion containers notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
-BACKEND = "admin common node reporting service telemetry".split()
+BACKEND = "admin reset common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 
 def profile(data):

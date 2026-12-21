@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from settings import SITE, read_site
+from settings import SITE, read_site, current_epoch
 if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     profile_path=Path(os.environ["NPU_JOB_CLIENT_CONFIG"]).resolve(strict=True)
     SITE.update(read_site(profile_path))
@@ -41,6 +41,42 @@ def preference_text(job):
     return job["preference_reason"].replace("，脚本 ", "，脚本作业 ", 1)
 
 
+def requeue_label(job):
+    n = job.get("requeues", 0)
+    return f" · 重排 {n} 次" if n else ""
+
+
+def owner_history(key, epoch):
+    runs = []
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as control:
+                control.settimeout(3)
+                control.connect("/run/npu-job-scheduler/control.sock")
+                control.sendall(f"history/{len(runs)} {key}".encode())
+                info = json.loads(control.recv(65536))
+        except (OSError, ValueError):
+            return {}
+        if not info or info.get("epoch") != epoch:
+            return {}
+        runs.extend(info["runs"])
+        if len(runs) >= info["total"] or not info["runs"]:
+            return dict(info, runs=runs)
+
+
+def print_runs(job):
+    def when(at):
+        return time.strftime("%m-%d %H:%M:%S", time.localtime(at)) if at else "至今"
+    if job.get("submitted"):
+        print("提交时间", when(job["submitted"]), "· 重排", job.get("requeues", 0), "次")
+    if not job.get("runs"):
+        return
+    print("运行记录")
+    for run in job["runs"]:
+        print(f'  第 {run["number"]} 次  {when(run["start"])} — {when(run["end"])}'
+              f'  Device {device_list(run["mask"])}  {run["reason"]}')
+
+
 def show_queue(args):
     while True:
         view=snapshot()
@@ -64,6 +100,7 @@ def show_queue(args):
                 rem = (rem + " · " if rem != "—" else "") + "下轮首选"
             note = (preference_text(j) if j["interactive"] else
                     f'交互让位 {j["deferrals"]}/{view["rules"]["deferrals"]}' if j["deferrals"] else "")
+            state += requeue_label(j)
             print(f'{j["key"]:>9}  {j["user"]:14} {j["qos"]:15} {kind:11} {state:12} {target:20} {rem:>7}  {j["reason"]} {note} {("· "+j.get("lane","")+" #"+str(j["rank"])) if j.get("rank") else ""}')
         if not view["jobs"]:
             print("当前无调度作业 / no scheduled jobs")
@@ -220,7 +257,13 @@ def main():
             return
         view=snapshot()
         j=next((x for x in view["jobs"] if x["key"]==args.job),None)
+        history = owner_history(args.job, view.get("epoch", "initial")) if not j or j.get("total",0)>20 else {}
+        if j and history:
+            j.update(runs=history["runs"])
         container = containers.lookup(args.job) if not j or j["uid"] == os.getuid() else None
+        if j and container and "attempt" in container and (
+                j.get("attempt")!=container["attempt"] or j.get("restarts")!=container.get("generation")):
+            container={k:container[k] for k in ("job","image","image_id","interactive","keep")}
         if not j:
             try:
                 with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as control:
@@ -232,11 +275,14 @@ def main():
                 reason={}
             if reason:
                 if args.json:
-                    print(json.dumps(dict(key=args.job,state="archived",container=container,
+                    print(json.dumps(dict(history,key=args.job,state="archived",container=container,
                                           reason="memory_pressure",memory=reason),indent=2))
                     return
                 print(f'共享主存不足，作业已终止 · 占用约 {reason["used_mib"]} MiB · 保障 {reason["base_mib"]} MiB',flush=True)
                 print(MEMORY_STOP, flush=True)
+        if not j and history and args.json:
+            print(json.dumps(dict(history,key=args.job,state="archived",container=container),ensure_ascii=False,indent=2))
+            return
         if container and args.json:
             print(json.dumps({**(j or {"key": args.job, "state": "archived"}), "container": container},
                              ensure_ascii=False, indent=2))
@@ -245,6 +291,8 @@ def main():
             containers.describe(container)
             sys.stdout.flush()
         if not j:
+            print_runs(history)
+            sys.stdout.flush()
             os.execv(BIN/"sacct",["sacct","-j",args.job,"-X","-o","JobID,User,State,Elapsed,AllocTRES"])
         rules=view.get("rules") or public_rules()
         if args.json:
@@ -255,6 +303,7 @@ def main():
             if seconds<60:return f"{seconds:.0f}s"
             return f"{seconds/60:.1f}m" if seconds<3600 else f"{seconds/3600:.2f}h"
         print(f'Job {j["key"]} · {j["user"]} · QoS {j["qos"]} · {j.get("allocation_state",j["state"])}')
+        print_runs(j)
         print("类型 / kind", "交互 / interactive" if j["interactive"] else "脚本作业 / script",
               "· 默认回填 / backfill", "on" if j["backfill"] else "off")
         print("申请 / request",device_list(j["fixed"]) if j["fixed"] else f'任意 {j["n"]}',
@@ -325,11 +374,18 @@ def main():
         sys.exit(interactive_session.launch(BIN/"srun", opts, command, env))
     if not command:
         parser.error("请在 -- 后给出启动命令")
+    epoch = current_epoch()
+    output = None
+    if epoch != "initial" and "SBATCH_OUTPUT" not in os.environ:
+        output = "slurm-%j-" + epoch[:12] + ".out"
+        opts.append("--output=" + output)
     result=subprocess.run([BIN/"sbatch",*opts,"--wrap=exec "+shlex.join(command)],text=True,stdout=subprocess.PIPE)
     print(result.stdout,end="")
     if result.returncode: sys.exit(result.returncode)
     match=re.search(r"Submitted batch job (\d+)",result.stdout)
     if match:
+        if output:
+            print("作业日志", output.replace("%j", match[1]))
         if token:
             containers.register(token, match[1])
         print("Device",device_list(sum(1<<i for i in dev)) if dev else f"任意 {n}",

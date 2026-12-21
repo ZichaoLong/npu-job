@@ -169,6 +169,10 @@ def start(site,info):
     run("udevadm","control","--reload")
     run("systemctl","daemon-reload")
     db=info["db"]
+    if not Path(BASE+"/private/jobs.sqlite").exists() and not Path(BASE+"/public/epoch").exists():
+        from common import publish
+        import secrets
+        publish(Path(BASE+"/public/epoch"), secrets.token_hex(16)+"\n")
     sql(f"CREATE DATABASE IF NOT EXISTS `{db}`")
     if info["db_user_new"]: sql("CREATE USER IF NOT EXISTS 'slurm'@'localhost' IDENTIFIED VIA unix_socket")
     sql(f"GRANT ALL PRIVILEGES ON `{db_pattern(db)}`.* TO 'slurm'@'localhost'")

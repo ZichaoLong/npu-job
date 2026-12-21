@@ -240,3 +240,34 @@ def summarize(db, start, end):
     return dict(start=start, end=end, experience=dict(experience), preference_events=preference_events, observed_s=round(sampled,3),
                 unobserved_s=round(max(0,end-start-sampled),3), groups=dict(grouped),
                 idle_device_hours=idle, repeated_interruptions={k:n for k,n in interruptions.items() if n>1})
+
+
+def run_history(db, key):
+    """Project actual node starts, never dispatch retries or in-place promotions."""
+    owner, submitted, restarts, status = None, None, 0, None
+    runs = []
+    for at, kind, text in db.execute(
+            "SELECT at,kind,data FROM event WHERE job=? AND kind IN "
+            "('submit','start','release','dispatch','requeue_ack','memory_stop') ORDER BY seq", (key,)):
+        data = json.loads(text)
+        if kind == "submit":
+            owner, submitted = data.get("uid"), data.get("submitted", at)
+            runs, restarts, status = [], 0, None
+        elif kind in ("dispatch", "requeue_ack"):
+            restarts = int(data.get("generation", restarts))
+        elif kind == "start":
+            runs.append(dict(number=len(runs)+1, mask=data["mask"], start=data.get("actual_start", at),
+                             end=None, reason="运行中"))
+        elif kind == "memory_stop" and runs:
+            runs[-1]["reason"] = "主存保护终止"
+        elif kind == "release":
+            restarts = int(data.get("confirmed", restarts))
+            status = data.get("status")
+            if runs and runs[-1]["end"] is None:
+                run = runs[-1]
+                run["end"] = data.get("receipt_end") or at
+                if run["reason"] == "运行中":
+                    run["reason"] = data.get("cause") or ("交还设备" if data.get("again") else {
+                        "COMPLETED":"完成", "CANCELLED":"已取消", "TIMEOUT":"到达时限",
+                        "FAILED":"执行失败"}.get(status, status or "结束"))
+    return dict(uid=owner, submitted=submitted, requeues=restarts, runs=runs, last_status=status)
