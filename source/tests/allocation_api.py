@@ -43,6 +43,26 @@ class AllocationAPI(unittest.TestCase):
             snap["at"]-=30
             self.assertIsNone(a.state(grant)[1])
 
+    def test_prior_notice_is_not_active_after_requeue_or_withdrawal(self):
+        row = dict(notice_status="accepted", reason="previous", notice_at=20, deadline=50)
+        for state in ("starting", "running"):
+            self.assertEqual(a.termination_info(dict(row, state=state), 30),
+                             dict(active=False, grace_seconds=30, notice=None, reason=None,
+                                  deadline=None, notice_at=None))
+
+    def test_live_handoff_including_unconfirmed_signal(self):
+        row = dict(notice_status="sending", reason="handoff", notice_at=-1, deadline=-1, state="saving")
+        data = a.termination_info(row, 30)
+        self.assertTrue(data["active"])
+        self.assertEqual(data["notice"], "sending")
+        self.assertIsNone(data["notice_at"])
+        self.assertIsNone(data["deadline"])
+        row.update(notice_status="accepted", notice_at=20, deadline=50)
+        for state in ("saving","ending"):
+            self.assertEqual(a.termination_info(dict(row, state=state), 30),
+                             dict(active=True, grace_seconds=30, notice="accepted",
+                                  reason="handoff", deadline=50, notice_at=20))
+
     def test_json_errors(self):
         for args in (["allocation"],["devices"],["show","bad"],["submit","--interactive"]):
             result=subprocess.run([sys.executable,"-B",SRC/"cli.py",*args,"--json"],capture_output=True)

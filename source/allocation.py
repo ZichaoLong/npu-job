@@ -81,7 +81,7 @@ def step_info(data, path):
                     if devices is not None:
                         step.update(host_devices=devices, source="slurm_step")
                     break
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             pass
     return step
 
@@ -135,6 +135,17 @@ def state(data):
     return None, None
 
 
+def termination_info(row, grace):
+    # The scheduler can retain the previous notice until the next start
+    # acknowledgement, or after a withdrawn handoff. Only expose live returns.
+    active = row["state"] in ("saving", "ending")
+    return dict(active=active, grace_seconds=grace,
+                notice=(row["notice_status"] or None) if active else None,
+                reason=(row["reason"] or None) if active else None,
+                deadline=row["deadline"] if active and row["deadline"] >= 0 else None,
+                notice_at=row["notice_at"] if active and row["notice_at"] >= 0 else None)
+
+
 def allocation():
     data, path = identity()
     step = step_info(data, path)
@@ -151,10 +162,7 @@ def allocation():
                       remaining_seconds=row["budget"],
                       guarantee_remaining_seconds=None if row["state"] == "starting" else row["remaining"],
                       loan=row["loan"], state=row["state"])
-        termination = dict(notice=row["notice_status"], reason=row["reason"] or None,
-                           deadline=row["deadline"] if row["deadline"] >= 0 else None,
-                           notice_at=row["notice_at"] if row["notice_at"] >= 0 else None,
-                           grace_seconds=snap["rules"]["grace"])
+        termination = termination_info(row, snap["rules"]["grace"])
     else:
         partial.append("scheduler_snapshot")
     return dict(schema=1, observed_at=time.time(), snapshot_at=snap["at"] if snap else None,
