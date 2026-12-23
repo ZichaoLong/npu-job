@@ -93,6 +93,7 @@ def build_parser():
                         "可按账户授权选择作业 QoS\n" + qos_help(),
                  examples=(EXAMPLES["script"],
                            "npu-job submit --interactive --time 30m", EXAMPLES["image"], EXAMPLES["debug"]))
+    submit.add_argument("--json", action="store_true", help="脚本作业返回 JSON 提交结果")
     submit.add_argument("--interactive", "--shell", action="store_true",
                         help=f"获配后打开交互终端，最长 {INTERACTIVE_SECONDS // 60} 分钟")
     devices = submit.add_mutually_exclusive_group()
@@ -130,8 +131,16 @@ def build_parser():
         ("cancel", "取消本人指定的作业"),
     ):
         add(group, name, summary).add_argument("job", metavar="JOBID", help=JOBID)
-    add(group, "devices", "在作业内核对宿主和应用所见的设备编号")
-    add(group, "policy", "查看同档保障时长、排队分和交互作业规则")
+    for name, summary in (
+        ("allocation", "作业内查看本轮授权、作业步和资源，不打开设备"),
+        ("devices", "在作业内打开设备，核对宿主和应用所见的设备编号"),
+        ("policy", "查看保障时长和排队规则，--json 包含本人准入和可选 QoS"),
+    ):
+        add(group, name, summary).add_argument("--json", action="store_true", help="输出一次 JSON 快照")
+    add(group, "skill", "查看随包 AI Skill 和注册方法",
+        detail="公共资料在 /usr/local/share/npu-job/skills/npu-job/SKILL.md。\n"
+               "可按客户端要求链接此目录。以下命令在已有个人目录中只创建一个链接，不覆盖同名文件。",
+        examples=("ln -sT /usr/local/share/npu-job/skills/npu-job ~/.agents/skills/npu-job",))
     admin = add(group, "admin", "管理账户准入、设备分配和备份",
                 detail="enroll 登记基础档位，open 开放新提交。grant 可临时授权账户使用全部四个 QoS。\n"
                        "管理命令在调度后端由 root 执行。所有用户均可查看帮助。",

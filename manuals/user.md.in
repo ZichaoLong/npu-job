@@ -85,6 +85,10 @@ Slurm 确认发出 `SIGUSR1` 后，脚本作业最多有 {{grace}} 秒保存退�
 
 ## 远程终端与自动化
 
+用 `npu-job --version` 查看软件版本，`npu-job policy --json` 查询本人提交资格和允许的 QoS。脚本提交可在命令分隔符前加 `--json`，成功后取 `id`。用 `npu-job show JOBID --json` 看队列和历史。查询失败时检查退出码及 `error`，提交结果不确定时先查队列。
+
+宿主作业内运行 `npu-job allocation --json`，无需打开设备。当前授权见 `allocation.host_devices`，作业步可能只有其子集。重新获配要重新查询。用 `npu-job devices --json` 实测进程的应用编号，设备忙时可能无法核对。用 `npu-job help skill` 查找安装资料及接口说明。
+
 将 `my-server` 换成 SSH 别名，`JOBID` 换成自己的作业编号。第一行打开终端，第二行只执行一次。
 
 ```bash

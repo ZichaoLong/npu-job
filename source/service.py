@@ -14,7 +14,7 @@ import socket
 import struct
 import time
 
-from policy import ALL, GUARANTEE, GRACE_SECONDS, MAX_JOBS, MAX_RUNNING, START_REVIEW_SECONDS, OCCUPIED, Job, Policy, ids, public_rules, qos_name
+from policy import QOS, ALL, GUARANTEE, GRACE_SECONDS, MAX_JOBS, MAX_RUNNING, START_REVIEW_SECONDS, OCCUPIED, Job, Policy, ids, public_rules, qos_name
 
 from native_jobs import TERMINAL, rows
 from settings import SITE, current_epoch
@@ -113,6 +113,12 @@ class Service:
                 try:
                     pid,uid,_=struct.unpack("3i",connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
                     action,key=connection.recv(128).decode("ascii").split()
+                    if (action, key) == ("access", "self"):
+                        tier, elevated, opened = authorized(uid)
+                        allowed = [q for q, (level, _) in QOS.items() if opened and entitled(tier, elevated, level)]
+                        connection.send(json.dumps(dict(submission="allowed" if opened else "denied",
+                                                        default_qos="standard", allowed_qos=allowed)).encode())
+                        continue
                     if action.startswith("pressure/") and uid == 0:
                         self.pressure_stop(action,key)
                         connection.send(b"OK")

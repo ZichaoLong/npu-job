@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for f in root.iterdir():
         if f.is_file():
             shutil.copy2(f,release/"source"/f.name)
+    shutil.copytree(root.parent / "skills", release / "skills", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for folder in ("adapters","web","packaging","tests"):
         shutil.copytree(root/folder,release/"source"/folder,ignore=shutil.ignore_patterns("__pycache__","*.pyc"))
     for role in ("login","standalone"):

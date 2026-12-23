@@ -37,7 +37,7 @@
 {{example:connect}} -- pwd</code></pre>
         <p>第一条命令在指定作业内新开 Bash。可以输入命令、切换目录，按 <kbd>Ctrl</kbd> + <kbd>C</kbd> 中断前台命令，再继续工作。输入 <code>exit</code> 退出这个附加终端，原脚本作业继续。第二条命令执行一次 <code>pwd</code> 后返回。</p>
         <p>直接提交的宿主作业通常继承提交终端的环境。从另一个终端连接时，新作业步默认继承发起连接的终端环境。必要时重新加载你的软件环境。</p>
-        <p>同时持有多份作业时，分别用对应的 JobID 进入。在宿主作业步运行 <code>npu-job devices</code> 核对本次分配的设备。正在排队或重排的作业须等到获配后才能连接。</p>
+        <p>同时持有多份作业时，分别用对应的 JobID 进入。在宿主作业步用 <code>npu-job allocation --json</code> 读取授权，用 <code>npu-job devices</code> 核对应用编号。正在排队或重排的作业须等到获配后才能连接。</p>
       </article>
       <article id="guide-tier">
         <h2>选择作业 QoS（Quality of Service）</h2>

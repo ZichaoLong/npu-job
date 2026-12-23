@@ -2,6 +2,7 @@
 <div class="guide rules"><aside aria-label="手册目录"><a href="#run">用镜像运行作业</a><a href="#mount">让容器看到代码和数据</a><a href="#connect">连接正在运行的容器</a><a href="#save">安装依赖，保存成新镜像</a><a href="#resume">抢占后使用哪个容器</a><a href="#export">构建与导出镜像</a></aside>
 <div><div class="intro"><p>镜像是一份可以反复使用的软件环境。每次作业获配时，系统用你选择的镜像启动一个独立容器。</p>
 <p><strong>修改代码，保存到挂载目录。修改环境，保存为新镜像。保留训练进度，将检查点写入挂载目录。</strong></p>
+<p>容器内可读 <code>/run/npu-job/allocation.json</code>，<code>devices</code> 是本轮作业的宿主编号，<code>allocation_id</code> 标识这次分配。它是启动快照，连接已有容器时不会刷新。实时状态请从宿主查询。</p>
 </div><article id="run"><h2>用镜像运行作业</h2><p>在作业外用 <code>podman images</code> 查看已有镜像，把 <code>IMAGE</code> 换成镜像名或 ID。提交时固定镜像版本，不自动拉取。进入项目目录，选择训练或交互调试。</p>
 <p><strong>运行训练</strong></p>
 <pre><code class="language-bash">npu-job submit --image IMAGE -v &quot;$PWD:/work&quot; -w /work -- python ./train.py

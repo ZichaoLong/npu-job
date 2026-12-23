@@ -40,7 +40,7 @@ class SubmitCLI(unittest.TestCase):
             with patch.object(devices, "membership", return_value="/test"), \
                     patch.object(devices, "task_job", return_value=71), \
                     patch.dict(devices.SITE, devices=2), \
-                    patch.object(Path, "read_text", return_value=f"{os.getuid()} 0 3"), \
+                    patch.object(devices, "grant", return_value=dict(devices=[0, 1])), \
                     patch.object(os, "open", side_effect=errors), \
                     patch.object(devices, "show_runtime_ids") as runtime, contextlib.redirect_stdout(output):
                 if errors[0].errno == errno.EIO:

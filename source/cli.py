@@ -17,6 +17,7 @@ if os.environ.get("NPU_JOB_CLIENT_CONFIG"):
     profile_path=Path(os.environ["NPU_JOB_CLIENT_CONFIG"]).resolve(strict=True)
     SITE.update(read_site(profile_path))
 
+from product import VERSION
 from native_jobs import rows
 from guide import MEMORY_STOP, qos_help, web_hint
 from arguments import build_parser, commands
@@ -150,13 +151,26 @@ def gateway(args, argv):
     if args.action == "submit":
         remote = "cd -- " + shlex.quote(os.getcwd()) + " && " + remote
     terminal = "-tt" if (args.action == "connect" and (args.tty or not args.command)) or (args.action == "submit" and args.interactive) else "-T"
-    os.execvp("ssh", ["ssh", terminal, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                      "-l", user, SITE["control_ssh"], remote])
+    command = ["ssh", terminal, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+               "-l", user, SITE["control_ssh"], remote]
+    if getattr(args, "json", False):
+        # Even a failed SSH connection must have a parseable command result.
+        result = subprocess.run(command, stdout=subprocess.PIPE)
+        try:
+            answer = json.loads(result.stdout)
+        except ValueError:
+            failure("gateway_unconfirmed", "check the remote queue before retrying")
+        print(json.dumps(answer, ensure_ascii=False))
+        raise SystemExit(1 if result.returncode else 0)
+    os.execvp("ssh", command)
 
 
 def main():
     parser = build_parser()
     argv = sys.argv[1:]
+    if argv == ["--version"]:
+        print("npu-job", VERSION)
+        return
     if argv[:1] == ["_complete"]:
         from completion import candidates
         for item in candidates(parser, argv[1:]):
@@ -194,7 +208,13 @@ def main():
         if not program.is_file():
             parser.error("请在本站调度后端运行管理命令")
         os.execv(sys.executable, [sys.executable, "-EsB", str(program), *argv[1:]])
-    if SITE["control_ssh"] and args.action in ("submit","connect","show","hold","resume","prefer","cancel"):
+    if args.action == "skill":
+        commands(parser)["skill"].print_help()
+        return
+    if args.action == "submit" and args.json and args.interactive:
+        parser.error("--json 仅用于脚本提交")
+    if SITE["control_ssh"] and (args.action in ("submit","connect","show","hold","resume","prefer","cancel")
+                                or (args.action == "policy" and args.json)):
         gateway(args, argv)
     if args.action=="connect":
         enter_job(args,parser)
@@ -216,9 +236,36 @@ def main():
     if args.action=="queue":
         show_queue(args)
         return
+    if args.action == "allocation":
+        from allocation import allocation, display
+        view = allocation()
+        if args.json:
+            print(json.dumps(view))
+        else:
+            display(view)
+        return
     if args.action=="devices":
         import runpy
-        runpy.run_path(str(Path(__file__).with_name("devices.py")))["devices"]()
+        runpy.run_path(str(Path(__file__).with_name("devices.py")))["devices"](args.json)
+        return
+    if args.action == "policy" and args.json:
+        view = snapshot()
+        access = dict(submission="unknown", default_qos="standard", allowed_qos=None)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as control:
+                control.settimeout(2)
+                control.connect("/run/npu-job-scheduler/control.sock")
+                control.sendall(b"access self")
+                answer = json.loads(control.recv(1024))
+                if isinstance(answer, dict) and "submission" in answer:
+                    access.update(answer)
+        except (OSError, ValueError):
+            pass
+        access["direct_device_access"] = ("allowed" if pwd.getpwuid(os.getuid()).pw_name
+                                           in SITE["direct_owners"] else "denied")
+        print(json.dumps(dict(schema=1, software_version=VERSION, policy_version=view["version"],
+                              access=access, rules=view["rules"], at=view["at"], frozen=view["frozen"],
+                              stale=not 0 <= time.time()-view["at"] <= 8)))
         return
     if args.action=="policy":
         print("作业 QoS（Quality of Service）")
@@ -290,6 +337,8 @@ def main():
         if container:
             containers.describe(container)
             sys.stdout.flush()
+        if not j and args.json:
+            failure("not_found", "没有可用的作业记录 / no visible job record")
         if not j:
             print_runs(history)
             sys.stdout.flush()
@@ -379,7 +428,25 @@ def main():
     if epoch != "initial" and "SBATCH_OUTPUT" not in os.environ:
         output = "slurm-%j-" + epoch[:12] + ".out"
         opts.append("--output=" + output)
+    if args.json:
+        opts.append("--parsable")
     result=subprocess.run([BIN/"sbatch",*opts,"--wrap=exec "+shlex.join(command)],text=True,stdout=subprocess.PIPE)
+    if args.json:
+        if result.returncode:
+            failure("submit_failed", "sbatch rejected submission", sbatch_status=result.returncode)
+        job = result.stdout.strip().split(";")[0]
+        if not job.isdecimal():
+            failure("submission_unconfirmed", "check queue before retrying")
+        if token:
+            try:
+                containers.register(token, job)
+            except (OSError, ValueError, RuntimeError) as err:
+                failure("submitted_registration_failed", str(err), job=job)
+        log = None if "SBATCH_OUTPUT" in os.environ or "SBATCH_ARRAY_INX" in os.environ else (
+            output or "slurm-%j.out").replace("%j", job)
+        print(json.dumps(dict(schema=1, id=job, epoch=epoch, cluster=SITE["cluster"], log=log,
+                              qos=q, requested=n, requested_devices=dev or None)))
+        return
     print(result.stdout,end="")
     if result.returncode: sys.exit(result.returncode)
     match=re.search(r"Submitted batch job (\d+)",result.stdout)
@@ -393,8 +460,27 @@ def main():
               "· npu-job show",match[1])
 
 
-if __name__=="__main__":
+def failure(code, message, status=1, **extra):
+    print(json.dumps(dict(schema=1, error=dict(code=code, message=message), **extra), ensure_ascii=False))
+    raise SystemExit(status)
+
+
+def entry():
+    argv = sys.argv[1:]
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    machine = (options[:1] and options[0] in ("submit", "policy", "allocation", "devices", "show", "queue", "status")
+               and "--json" in options)
     try:
         main()
-    except (OSError,ValueError,subprocess.SubprocessError) as err:
+    except SystemExit as exc:
+        if machine and exc.code == 2:
+            failure("invalid_arguments", "invalid command arguments", 2)
+        raise
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as err:
+        if machine:
+            failure("unavailable", str(err))
         sys.exit(str(err))
+
+
+if __name__=="__main__":
+    entry()

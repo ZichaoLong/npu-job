@@ -13,11 +13,10 @@ import time
 
 from adapters.cann import data_device, device_paths
 from settings import SITE, current_epoch
-from unified import membership, task_job
+from allocation import identity, GRANTS
 
 CONFIG = Path("/etc/npu-job/containers.json")
 STATE = Path.home() / ".local/state/npu-job/containers"
-GRANTS = Path("/var/lib/npu-job-scheduler/grants")
 HEX = r"[0-9a-f]{64}"
 
 
@@ -73,7 +72,7 @@ def volume(spec):
     target = PurePosixPath(dest)
     if not host or not target.is_absolute() or ".." in target.parts or dest.startswith("//") or str(target) == "/":
         raise ValueError("请指定宿主路径及容器内的绝对路径")
-    if any(v in (target, *target.parents) for v in map(PurePosixPath, ("/dev", "/proc", "/sys", "/run/npu-job"))):
+    if target == PurePosixPath("/run") or any(v in (target, *target.parents) for v in map(PurePosixPath, ("/dev", "/proc", "/sys", "/run/npu-job"))):
         raise ValueError("挂载点与设备或运行时目录冲突")
     source = Path(host).expanduser().resolve(strict=True)
     if ":" in str(source):
@@ -188,15 +187,7 @@ def allocation():
     # container itself has --cgroups=disabled. Keep the engine and conmon
     # inside this step. Do not change the user's login session or engine.
     os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/dev/null"
-    job = task_job(membership("self"), SITE)
-    if job is None:
-        raise ValueError("容器入口须在 Slurm 作业步中执行")
-    job = str(job)
-    uid, generation, mask, _, attempt = (GRANTS / job).read_text().split()
-    if int(uid) != os.getuid() or not int(mask, 16):
-        raise ValueError("allocation identity mismatch")
-    devices = [i for i in range(SITE["devices"]) if int(mask, 16) & (1 << i)]
-    return dict(job=job, generation=int(generation), attempt=int(attempt), devices=devices)
+    return identity()[0]
 
 
 def wrapper(*args):

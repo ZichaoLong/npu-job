@@ -9,7 +9,7 @@ from unified import parent
 from adapters.cann import data_device, device_paths
 from policy import INTERACTIVE_SECONDS
 
-VERSION = "2.6.0"
+from product import VERSION
 RPM_NAME = "slurm-npu-job-25.11.9-2.product.aarch64"
 RPM_SHA = "6e1f9961cc5cc512494181386266447159c575d871e123529f44492f27684e6c"
 LIB = "/usr/local/lib/npu-job-scheduler"
@@ -21,7 +21,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
                  "slurmd.service", "npu-job-scheduler.service"]
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
-CLIENT = "guide arguments cli completion containers notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
+CLIENT = "product allocation guide arguments cli completion containers notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
 BACKEND = "admin reset common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 
@@ -70,6 +70,10 @@ def objects(src, data, manual):
     copy(LIB+"/interactive.bash","interactive.bash")
     copy("/usr/local/bin/npu-job","packaging/npu-job",0o755)
     copy("/etc/bash_completion.d/npu-job","packaging/npu-job-completion")
+    for item in ("SKILL.md", "public.json", "references/allocation.md"):
+        file("/usr/local/share/npu-job/skills/npu-job/" + item,
+             (src.parent/"skills"/"npu-job"/item).read_bytes())
+    file("/usr/local/share/npu-job/VERSION", (VERSION+"\n").encode())
     file("/usr/local/share/npu-job.md",manual.read_bytes())
     file("/usr/local/share/npu-job-images.md", (manual.parent/"npu-job-images.md").read_bytes().replace(b"](user.md)",b"](npu-job.md)"))
     file("/etc/npu-job/site.json",(json.dumps(data["site"],ensure_ascii=False,indent=2)+"\n").encode())

@@ -95,7 +95,7 @@ class ImageJob(unittest.TestCase):
     def test_keep_and_arguments(self):
         with self.assertRaises(ValueError):
             self.request("--keep")
-        for spec in (":/work", ".:rel", ".:/dev/device", ".:/home:Z", ".:/", ".:/a/../work"):
+        for spec in (":/work", ".:rel", ".:/dev/device", ".:/run", ".:/home:Z", ".:/", ".:/a/../work"):
             with self.assertRaises(ValueError):
                 c.volume(spec)
         token = self.request("--interactive", "--keep")

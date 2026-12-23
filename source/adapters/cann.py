@@ -75,13 +75,12 @@ def parse_devices(text):
     return devices, sorted(set(processes))
 
 
-def show_runtime_ids(current, site):
+def runtime_ids(current, site):
     try:
         acl=ctypes.CDLL(site["runtime_library"])
         get_physical_id = acl.aclrtGetPhyDevIdByUserDevId
     except (OSError, AttributeError):
-        print("加载匹配的 CANN 运行时后可查看应用编号 / load a compatible runtime for application ordinals")
-        return
+        return None
     rc=acl.aclInit(None)
     if rc not in (0,100002):
         raise RuntimeError(f"aclInit: {rc}")
@@ -90,10 +89,23 @@ def show_runtime_ids(current, site):
         n=ctypes.c_uint()
         if acl.aclrtGetDeviceCount(ctypes.byref(n)) or n.value > site["devices"]:
             raise RuntimeError("CANN device inventory unavailable")
+        mapping = []
         for ordinal in range(n.value):
             host=ctypes.c_int(-1)
             rc=get_physical_id(ordinal,ctypes.byref(host))
             if rc or host.value not in current: raise RuntimeError("CANN/GRES mapping mismatch")
-            print(f"npu:{ordinal} → Device {host.value}")
+            mapping.append(dict(logical_id=ordinal, host_id=host.value))
+        if len(set(d["host_id"] for d in mapping)) != len(mapping):
+            raise RuntimeError("duplicate CANN device mapping")
+        return mapping
     finally:
         if initialized: acl.aclFinalize()
+
+
+def show_runtime_ids(current, site):
+    mapping = runtime_ids(current, site)
+    if mapping is None:
+        print("加载匹配的 CANN 运行时后可查看应用编号 / load a compatible runtime for application ordinals")
+        return
+    for device in mapping:
+        print("npu:{} → Device {}".format(device["logical_id"], device["host_id"]))

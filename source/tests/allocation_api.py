@@ -1,0 +1,67 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+import allocation as a
+import cli
+
+
+class AllocationAPI(unittest.TestCase):
+    def test_typed_and_untyped_steps(self):
+        def step(count, node):
+            return {"tres":{"allocation":f"cpu=1,gres/npu={count},mem=0","per":{"node":node}}}
+        self.assertEqual(a.step_devices(step(1,"gres/npu:id09:1"),[2,9]), [9])
+        self.assertIsNone(a.step_devices(step(1,"gres/npu:1"),[2,9]))
+        self.assertIsNone(a.step_devices(step(1,"gres/npu:id03:1"),[2,9]))
+        self.assertEqual(a.step_devices(step(2,""),[2,9]), [2,9])
+
+    def test_batch_never_opens_an_accelerator(self):
+        with patch.dict(a.SITE, resource_pool="shared", devices=16), \
+             patch.object(a,"membership",return_value="/user.slice/slurmstepd.scope/job_3/step_batch/user/task_0"), \
+             patch.object(a,"grant",return_value=dict(job="3",generation=2,attempt=4,devices=[3])), \
+             patch.object(a,"read_queue",return_value={}), patch.object(os,"open",side_effect=AssertionError):
+            data = a.allocation()
+        self.assertEqual(data["step"]["host_devices"], [3])
+        self.assertEqual(data["allocation"]["attempt"], 4)
+        self.assertIn("scheduler_snapshot",data["partial"])
+
+    def test_match_generation_attempt_uid_and_epoch(self):
+        grant = dict(job="6",generation=1,attempt=5,devices=[2],epoch="a",cluster="c",node="n")
+        row = dict(native=6,uid=os.getuid(),active_generation=1,attempt=5,state="running",mask=4)
+        snap = dict(epoch="a",cluster="c",node="n",at=time.time(),jobs=[row])
+        with patch.object(a,"read_queue",return_value=snap):
+            self.assertEqual(a.state(grant)[1],row)
+            for k,v in dict(attempt=6,generation=0,devices=[3],epoch="b").items():
+                self.assertIsNone(a.state(dict(grant,**{k:v}))[1])
+            snap["at"]-=30
+            self.assertIsNone(a.state(grant)[1])
+
+    def test_json_errors(self):
+        for args in (["allocation"],["devices"],["show","bad"],["submit","--interactive"]):
+            result=subprocess.run([sys.executable,"-B",SRC/"cli.py",*args,"--json"],capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn("error",json.loads(result.stdout))
+
+    def test_login_transport_failure_has_one_response(self):
+        with patch.object(sys,"argv",["npu-job","policy","--json"]), \
+             patch.dict(cli.SITE,control_ssh="compute"), patch("builtins.print") as out, \
+             patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],255,b"")):
+            with self.assertRaises(SystemExit):
+                cli.entry()
+            self.assertEqual(out.call_count,1)
+            self.assertEqual(json.loads(out.call_args.args[0])["error"]["code"], "gateway_unconfirmed")
+
+    def test_submit_with_application_flags(self):
+        with patch.object(sys,"argv",["npu-job","submit","--json","--","my-train","--json"]), \
+             patch.dict(cli.SITE,control_ssh=None,devices=4), patch("builtins.print") as out, \
+             patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,"123;c\n")) as sbatch:
+            cli.main()
+            self.assertIn("--parsable",sbatch.call_args.args[0])
+            self.assertEqual(json.loads(out.call_args.args[0])["id"],"123")

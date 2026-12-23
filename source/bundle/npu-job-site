@@ -26,7 +26,7 @@ from common import POLICY_VERSION
 from layout import BACKEND_UNITS, BIN, LIB, RPM_NAME, RPM_SHA, STATE, VERSION, objects, profile
 
 # Future product releases explicitly list compatible product and policy versions.
-SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0", "2.4.0": "1.0.0", "2.5.0": "1.0.0", "2.5.1": "1.0.0"}
+SOURCE_POLICIES = {"1.1.4": "1.0.0", "2.0.0": "1.0.0", "2.1.0": "1.0.0", "2.1.1": "1.0.0", "2.2.0": "1.0.0", "2.2.1": "1.0.0", "2.2.2": "1.0.0", "2.3.0": "1.0.0", "2.3.1": "1.0.0", "2.3.2": "1.0.0", "2.4.0": "1.0.0", "2.5.0": "1.0.0", "2.5.1": "1.0.0", "2.6.0": "1.0.0"}
 OLD_RPM = "slurm-npu-job-25.11.9-1.product.aarch64"
 OLD_SHA = "5e6b738ff67e0343f971c651da7c40474706b13df5a9109a5ab71523e96e0087"
 MIGRATION_GATE = "cgroup-v2-" + VERSION
@@ -321,7 +321,13 @@ class Install:
                 if sig and "sha" in sig:
                     previous[name]["content"] = base64.b64encode(dest.read_bytes()).decode()
             # Keep the older release's receipt intact for a subsequent downgrade.
-            receipt = dict(source=source, previous=previous)
+            directories = set()
+            for name in previous:
+                parent = self.path(name).parent
+                while not parent.exists() and parent != self.root:
+                    directories.add("/" + str(parent.relative_to(self.root)))
+                    parent = parent.parent
+            receipt = dict(source=source, previous=previous, directories=sorted(directories))
             m.setdefault("policy_updates", {})[VERSION] = receipt
 
         previous = receipt["previous"]
@@ -341,6 +347,8 @@ class Install:
         portal_files = {LIB + "/web/" + item for item in (
             "pages.py", "server.py", "resources.py", "monitor.js", "portal.js", "guide.html", "images.html")}
         portal_files.update((LIB + "/telemetry.py", LIB + "/status_data.py", "/usr/local/share/npu-job-images.md"))
+        client_files.update(name for name in specs if name.startswith("/usr/local/share/npu-job/"))
+        client_files.update((LIB + "/product.py", LIB + "/allocation.py"))
         same_policy = SOURCE_POLICIES[source] == POLICY_VERSION
         client_only = same_policy and previous.keys() <= client_files
         portal_only = same_policy and previous.keys() <= client_files | portal_files
@@ -367,6 +375,13 @@ class Install:
                     backend.run("rpm", "-U", "--oldpackage", offline, timeout=300)
                 backend.run("rpm", "-V", native)
             # Publish new helper modules before their callers; remove them last on revert.
+            if not revert:
+                for name in receipt.get("directories", []):
+                    dest = self.path(name)
+                    dest.mkdir(exist_ok=True)
+                    if dest.is_symlink() or not dest.is_dir():
+                        raise ValueError("invalid managed directory: " + name)
+                    dest.chmod(0o755)
             additions = [name for name, old in previous.items() if old["signature"] is None]
             existing = [name for name, old in previous.items() if old["signature"] is not None]
             for name in (existing + additions if revert else additions + existing):
@@ -421,10 +436,18 @@ class Install:
                 time.sleep(.5)
         if reload_backend:
             gate.unlink(missing_ok=True)
+        added = receipt.get("directories", [])
         if revert:
+            for name in reversed(added):
+                path = self.path(name)
+                if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+                    path.rmdir()
+            m["directories"] = [name for name in m["directories"] if name not in added]
             del m["policy_updates"][VERSION]
             if not m["policy_updates"]:
                 del m["policy_updates"]
+        else:
+            m["directories"] = sorted(set(m["directories"]) | set(added))
         m.update(phase="installed",version=target)
         self.save(m)
         return dict(version=target, changed=len(previous))
