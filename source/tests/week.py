@@ -47,6 +47,10 @@ def trace(seed):
                 inter=rng.random()<0.2
                 work=rng.choice([300,900,1800,2700] if inter else [400,1100,2300,7200,44000])
                 hard=3600 if inter else rng.choice([-1,-1,2400,7200,48000])
+                if inter and tier == 1:
+                    # Preserve the arrival stream across policies and exercise both long and unlimited runs.
+                    hard = -1 if second % 2 else 7200
+                    work *= 4
                 result.append(dict(at=second,uid=uid,tier=tier,mode=mode,n=n,fixed=fixed,
                                    interactive=inter,work=work,hard=hard,backfill=rng.random()>=0.2,
                                    save=rng.choice([0,5,20,120,165])))

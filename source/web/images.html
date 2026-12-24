@@ -10,7 +10,7 @@
 <p><strong>打开调试终端</strong></p>
 <pre><code class="language-bash">npu-job submit --interactive --image IMAGE -v &quot;$PWD:/work&quot; -w /work
 </code></pre>
-<p>获配后才会启动容器。卡数、排队、保障和时限与其他作业相同，详见<a href="/guide.html">作业手册</a>。交互默认打开 Bash，镜像需提供 <code>/bin/bash</code>。脚本作业省略运行命令时使用镜像的默认命令。</p>
+<p>获配后才会启动容器。卡数、排队、保障和时限与其他作业相同，详见<a href="/guide.html">作业手册</a>。交互默认打开 Bash，镜像需提供 <code>/bin/bash</code>。保持主终端打开，可从其他终端同时连接同一个容器。退出附加终端后原作业继续运行。脚本作业省略运行命令时使用镜像的默认命令。</p>
 </article><article id="mount"><h2>让容器看到代码和数据</h2><p><code>-v &quot;$PWD:/work&quot;</code> 将当前项目挂到容器内的 <code>/work</code>，<code>-w /work</code> 指定启动目录。默认不挂载项目和家目录。环境依赖由镜像提供。</p>
 <pre><code class="language-bash">npu-job submit --image IMAGE -v &quot;$PWD:/work&quot; -w /work \
   -v /path/to/data:/data:ro -- python ./train.py

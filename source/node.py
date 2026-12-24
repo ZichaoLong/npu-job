@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from adapters.cann import parse_devices
+from adapters.cann import parse_devices, uda_devices
 from settings import SITE, current_epoch
 from unified import membership, scope, task_job, tasks
 from common import BASE, POLICY_VERSION, publish
@@ -89,6 +89,23 @@ def active():
     return items
 
 
+def sharing_blocks(config):
+    if not config.get("require_shared", False):
+        return {}
+    return {i: row["state"] for i, row in uda_devices(SITE["devices"]).items()
+            if row["state"] != "shared"}
+
+
+def check_sharing(mask):
+    control = BASE/"private/control.json"
+    try:
+        config = json.loads(control.read_text())
+    except FileNotFoundError:
+        return
+    if any(mask & (1 << i) for i in sharing_blocks(config)):
+        raise RuntimeError("required shared Device mode unconfirmed")
+
+
 def local_start(native, gen, uid, started, sluid):
     key=stamp(native,gen)
     with (NODE/"allocation.lock").open("a") as lock:
@@ -111,6 +128,7 @@ def local_start(native, gen, uid, started, sluid):
             raise RuntimeError("previous Device release unverified")
         if time.time()-HEARTBEAT.stat().st_mtime>4:
             raise RuntimeError("compute watchdog unavailable")
+        check_sharing(item["mask"])
         accepted=time.time()
         item.update(start=accepted,native_start=started,sluid=sluid,prolog_at=accepted,boot=boot(),anchor=time.monotonic())
         write(path,item)
@@ -197,39 +215,94 @@ def release_record(native,uid,gen,sluid,started,manual):
     return next(iter(found.values()))
 
 
+def user_tasks(item):
+    for pid in task_pids(item):
+        try:
+            if process_uids(pid) != (0, 0):
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
+def release_blocker(item):
+    # Recheck the user subtree after the (potentially slow) driver inventory.
+    try:
+        if user_tasks(item):
+            return "tasks_remaining"
+        try:
+            if not driver_clear(item, parse_devices):
+                return "driver_process"
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, KeyError):
+            return "driver_unverified"
+        return "tasks_remaining" if user_tasks(item) else None
+    except (OSError, RuntimeError, ValueError):
+        return "cgroup_unverified"
+
+
+def release_status(native, generation):
+    try:
+        return json.loads((NODE/"stops"/(stamp(native,generation)+".release")).read_text())["reason"]
+    except FileNotFoundError:
+        return None
+
+
+def complete_release(key, receipt):
+    """Finish an interrupted receipt commit under allocation.lock. Never discard a different lease."""
+    check_epoch(receipt)
+    if (key != stamp(receipt["job"],receipt["gen"]) or
+            not isinstance(receipt.get("end"), (int,float)) or not math.isfinite(receipt["end"])):
+        raise RuntimeError("invalid release receipt")
+    active_path=NODE/"active"/key
+    if active_path.exists():
+        original=json.loads(active_path.read_text())
+        if original != {k:v for k,v in receipt.items() if k != "end"}:
+            raise RuntimeError("release receipt differs from active allocation")
+        active_path.unlink()
+    (NODE/"stops"/(key+".release")).unlink(missing_ok=True)
+
+
 def finish(native,uid,gen,sluid=None,started=None,manual=False):
     with (NODE/"allocation.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         directory,item=release_record(native,uid,gen,sluid,started,manual)
-    if directory=="released":
-        return
-    key=stamp(native,item["gen"])
-    limit=time.monotonic()+70
-    while time.monotonic()<limit:
-        users=[]
-        if (NODE/"released"/key).exists():
+        key=stamp(native,item["gen"])
+        if directory=="released":
+            complete_release(key,item)
             return
-        for pid in task_pids(item):
-            try:
-                if process_uids(pid)!=(0,0):
-                    users.append(pid)
-            except (FileNotFoundError,ProcessLookupError):
-                continue
-        if not users and driver_clear(item,parse_devices):
+    limit=time.monotonic()+70
+    status=NODE/"stops"/(key+".release")
+    previous=None
+    while time.monotonic()<limit:
+        if (NODE/"released"/key).exists():
+            with (NODE/"allocation.lock").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                complete_release(key,json.loads((NODE/"released"/key).read_text()))
+            return
+        blocker=release_blocker(item)
+        if blocker is None:
             with (NODE/"allocation.lock").open("a") as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
                 if (NODE/"released"/key).exists():
-                    (NODE/"active"/key).unlink(missing_ok=True)
+                    complete_release(key,json.loads((NODE/"released"/key).read_text()))
                     return
                 check_epoch(item)
                 if json.loads((NODE/"active"/key).read_text()) != item:
                     raise RuntimeError("allocation changed before release")
                 item["end"]=time.time()
                 write(NODE/"released"/key,item)
-                (NODE/"active"/key).unlink(missing_ok=True)
+                complete_release(key,item)
             return
+        if previous != blocker:
+            with (NODE/"allocation.lock").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                if (NODE/"released"/key).exists():
+                    complete_release(key,json.loads((NODE/"released"/key).read_text()))
+                    return
+                write(status,dict(at=time.time(),reason=blocker))
+                previous=blocker
         time.sleep(0.5)
-    raise RuntimeError("driver/cgroup release unverified; allocation remains blocked")
+    raise RuntimeError(f"release unverified ({previous}), allocation remains blocked")
 
 
 def watch():

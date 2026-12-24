@@ -37,7 +37,7 @@ class SubmitCLI(unittest.TestCase):
     def test_busy_devices_preserve_the_grant_but_do_not_infer_runtime_ids(self):
         for errors in ([OSError(errno.EBUSY, "busy"), PermissionError()], [OSError(errno.EIO, "I/O")]):
             output = io.StringIO()
-            with patch.object(devices, "membership", return_value="/test"), \
+            with patch.object(devices, "membership", return_value="/test/step_batch/user/task_0"), \
                     patch.object(devices, "task_job", return_value=71), \
                     patch.dict(devices.SITE, devices=2), \
                     patch.object(devices, "grant", return_value=dict(devices=[0, 1])), \

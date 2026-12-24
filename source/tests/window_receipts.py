@@ -141,6 +141,21 @@ class ReceiptCases(unittest.TestCase):
         later=req(self.p,2,72,1,fixed=1)
         self.assertIs(self.p.decide()[1],later)
 
+    def test_revoke_unlimited_pending_before_and_after_prolog(self):
+        j,d=self.starting()
+        j.interactive,j.tier,j.mode,j.hard=True,1,"wait",-1
+        node.plan(1,0,71,1,float("inf"),2)
+        self.s.pending_start(j,d)
+        self.assertEqual((j.state,j.tier,j.hard),("pending",2,3600))
+        self.assertTrue(json.loads((self.root/"plans/1-0").read_text())["withdrawn"])
+        j.state,j.mask,j.tier,j.hard="starting",1,1,-1
+        record=dict(uid=71,job=1,gen=0,mask=1,attempt=2,start=100)
+        node.write(self.root/"active/1-0",record)
+        self.s.pending_start(j,d)
+        self.assertEqual(j.state,"starting")
+        self.s.account_start(j,100,record)
+        self.assertEqual((j.state,j.tier,j.hard),("running",1,-1))
+
     def test_node_receipt_wins_pending_withdrawal(self):
         j,d=self.starting()
         self.s.pending_start(j,d)

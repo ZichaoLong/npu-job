@@ -16,7 +16,7 @@ const runState = j => stateName(j)+(j.requeues?' · 重排 '+j.requeues+' 次':'
 const runDate = at => at ? new Date(at*1000).toLocaleString('zh-CN',{hour12:false}) : '至今';
 const preferenceText = job => (job.preference_reason || '').replace('，脚本 ', '，脚本作业 ');
 function guaranteeText(job) {
-    const remaining = job.award >= 0 ? (job.tier === 1 ? '不限' : span(job.remaining)) : '';
+    const remaining = job.award >= 0 ? (job.tier === 1 ? '至交还' : span(job.remaining)) : '';
     const current = job.current_guarantee ? '当前保障 ' + remaining : remaining;
     return [current, job.prefer_next ? '下轮首选' : ''].filter(Boolean).join(' · ') || '—';
 }
@@ -104,6 +104,11 @@ function renderGuide(rules, webPort) {
     set('score', rules.formula);
     set('half-life', rules.half_life);
     set('save-grace', rules.grace);
+    const caps=rules.interactive_seconds_by_qos;
+    const unlimited=['primary-wait','primary-preempt'].every(q=>caps?.[q]===null);
+    set('primary-types',unlimited?'脚本和交互作业':'脚本作业');
+    set('interactive-cap',(unlimited?'standard 和 priority':'各档')+' 最长 '+rules.interactive_seconds/60+' 分钟。'+
+        (unlimited?'两种 primary 省略 --time 时不限时。':''));
     const display={...rules,devices:rules.guarantees.length,target_minutes:rules.terminal_target/60,
         interactive_minutes:rules.interactive_seconds/60,window_hours:rules.deferral_window/3600};
     document.querySelectorAll('[data-rule]').forEach(el=>{
@@ -122,7 +127,7 @@ function render(data) {
     set('health',data.queue_stale?'快照已过期':q.frozen?'分配已暂停':'调度在线');
     byId('health').classList.toggle('warn',data.queue_stale||q.frozen);
     const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
-    set('allocated',(holders.size-reserved)+' / '+count);set('capacity',(reserved?'启动预留 '+reserved+' · ':'')+'可调度 '+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
+    set('allocated',(holders.size-reserved)+' / '+count);set('capacity',(reserved?'启动预留 '+reserved+' · ':'')+(q.frozen?'暂停分配 · 未分配 ':'可调度 ')+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);
     set('running',active.length-starting.length);set('startingCount',starting.length?'另有 '+starting.length+' 份待节点接单':'');set('waiting',q.jobs.length-active.length);const restoring=q.jobs.filter(j=>j.state==='restore').length;set('restoring',restoring?'其中 '+restoring+' 份待补保障':'');
     const hostFresh=h && data.at>=h.at && data.at-h.at<=65;
     set('mem',hostFresh?humanGiB(h.memory.MemAvailable):'—');set('load',hostFresh?'CPU '+h.cpu_total+' 核 · 1m 负载 '+h.load_1m.toFixed(1):'主机采样待更新');
@@ -132,7 +137,7 @@ function render(data) {
     for(let i=0;i<count;i++){
         const card=document.createElement('article');const owner=holders.get(i),down=q.offline.includes(i),s=stats.get(i);
         card.className='device'+(owner?' on':down?' down':'');
-        card.append(textNode('b',String(i).padStart(2,'0')),textNode('span',owner?(owner.state==='starting'?'启动预留 · ':'')+owner.user+' · #'+owner.key:down?'维护':'可调度'),
+        card.append(textNode('b',String(i).padStart(2,'0')),textNode('span',owner?(owner.state==='starting'?'启动预留 · ':'')+owner.user+' · #'+owner.key:down?(q.sharing_blocks?.[i]?'共享状态未确认':'维护'):q.frozen?'暂停分配':'可调度'),
             textNode('small','HBM '+(s?.hbm_mib?(s.hbm_mib[0]/1024).toFixed(1)+' GiB':'—')),
             textNode('small','Core '+(s?.core!=null?s.core+'%':'—')+' · 进程 '+(s?.processes??'—')));
         cells.append(card);

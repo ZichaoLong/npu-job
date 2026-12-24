@@ -316,6 +316,31 @@ def audit():
     return second
 
 
+def device_health(config):
+    """Report separate observations. None of these proves an application can initialize."""
+    from status_data import read_status
+    view = read_status(local=True)
+    q = view["queue"]
+    hw = view["hardware"] or {}
+    samples = {} if view["hardware_stale"] else {d["id"]: d for d in hw["devices"]}
+    leases = node.active()
+    result = []
+    for i, current in node.uda_devices(SITE["devices"]).items():
+        bit = 1 << i
+        jobs = [j["key"] for j in q["jobs"] if j["mask"] & bit]
+        active = [dict(job=r["job"], generation=r["gen"], attempt=r.get("attempt", 0),
+                       release_blocker=node.release_status(r["job"], r["gen"]))
+                  for r in leases if r["mask"] & bit]
+        result.append(dict(id=i, jobs=jobs, leases=active, uda=current,
+                           admin_drain=bool(config.get("offline", 0) & bit),
+                           sharing_blocked=bool(config.get("require_shared") and current["state"]!="shared"),
+                           offline=i in q["offline"], sample=samples.get(i), usable=None))
+    return dict(schema=1, observed_at=time.time(), probed=False, epoch=q["epoch"], frozen=q["frozen"],
+                require_shared=config.get("require_shared", False), queue_at=q["at"],
+                queue_stale=view["queue_stale"], hardware_at=hw.get("at"),
+                hardware_stale=view["hardware_stale"], devices=result)
+
+
 def main():
     p = commands(build_parser())["admin"]
     args = p.parse_args()
@@ -355,6 +380,14 @@ def main():
                                    opened=opened,default_qos="standard",allowed_qos=[q for q,(n,_) in QOS.items() if entitled(tier,elevated,n)]))
         elif action=="audit":
             result=audit()
+        elif action=="device-health":
+            result=device_health(config)
+        elif action=="sharing-check":
+            if not config.get("frozen"):
+                raise ValueError("pause new allocations before changing the sharing check")
+            config["require_shared"]=args.mode=="on"
+            publish(CONTROL,json.dumps(config),0o600)
+            result=dict(require_shared=config["require_shared"], blocked=node.sharing_blocks(config))
         elif action in ("status","preview"):
             result=json.loads((RUN/"queue.json").read_text())
             if action=="preview":
@@ -384,7 +417,7 @@ def main():
             if action in ("grant","revoke"): e=action=="grant"
             if action in ("open","close"): o=action=="open"
             result=save_account(args.user,tier,e,o)
-        if action not in ("status","preview","audit","report","accounts","reset"):
+        if action not in ("status","preview","audit","report","accounts","reset","device-health"):
             with (PRIVATE/"admin.jsonl").open("a") as f:
                 print(json.dumps(dict(at=time.time(),action=action,args=vars(args),result=result)),file=f)
         print(json.dumps(result,ensure_ascii=False,indent=2))

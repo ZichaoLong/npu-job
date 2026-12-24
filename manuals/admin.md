@@ -31,6 +31,8 @@ npu-job admin recall JOBID
 
 ## 交互准入与报表
 
+策略 1.1.0 起，`primary-wait` 和 `primary-preempt` 的交互作业可以省略 `--time` 不限时运行，也可指定时限。`standard` 和 `priority` 的交互默认及最长 60 分钟。CLI 拒绝超长请求，原生提交钩子按实际分区类型和 QoS 限定预算。作业开始前降档会收紧超出的交互时限。`npu-job policy --json` 的 `rules.interactive_seconds_by_qos` 按 QoS 给出上限秒数，`null` 表示无上限。旧客户端仍能读取 `interactive_seconds` 作为普通交互上限。进程持卡由节点看门狗按秒执行，Slurm 的分钟时限留有收尾余量。
+
 每个 UID 的 `standard` 和 `priority` 作业合计最多有一份享受正式保障。其余可临时用卡，原有 32 份提交、8 份运行、4 份计时限额继续适用。`npu-job prefer JOBID` 更新本人下轮首选，按原作业余额恢复、按首选自己的队序正式获配。用 `npu-job queue --json` 查看每份作业的 `current_guarantee`、`prefer_next` 及属主的 `user_counts`。首选与作业在同一 SQLite 事务内持久化。
 
 公开的四个 QoS 决定作业如何等待和抢占。提交钩子将新交互分配送到同一节点的隐藏交互分区，分区 QoS `npu-interactive-limit` 按 UID 限一份未结束交互。应用使用的 QoS 和跨档 32／8 限额沿用用户关联。进入已有分配的作业步复用原 JobID。
@@ -38,6 +40,16 @@ npu-job admin recall JOBID
 脚本作业让位在节点确认交互作业启动时登记。站点 SQLite 的 `interactive_preference` 事件列出实际被推迟的脚本作业及其属主 UID。启动中已预留的额度随决策持久保存。终端使用分配内的首个 Bash 提示符上报 `terminal_ready`，队列详情和管理报表读取同一状态。自定义交互命令没有标准 Bash 提示符时归入未观测。
 
 `npu-job admin report --hours 24` 的 `experience` 按 QoS、申请卡数和指定 ID 分组。展示已走满 10 分钟观察窗的请求、及时可用终端数及比例、脚本作业首次正式获配等待的 P95、每次优先推迟的脚本作业与不同用户数。`loan_devices_hours` 按节点确认借卡至正式分配或释放的时间累加，跨报表边界只算重叠段。历史记录缺少节点时间的区间另列 `estimated_loan_device_hours`。快照估算是 `sampled_loan_device_hours`。待接单只占启动预留，报表在闲置原因中列为 `awaiting_node`。
+
+## 设备访问与释放
+
+运行 `npu-job admin device-health` 分开查看每个逻辑 Device 的队列、节点租约、UDA 共享标记与最近一次硬件采样。此命令只读，不调用 NPU 运行时。`usable` 始终为 `null`，应用能否使用还需在授权作业步验证。先检查 `queue_stale`、`hardware_stale`，过期或不可得的采样不计作空闲。管理报告可能含用户和驱动命名空间编号，限管理员使用。命名空间计数、HBM 基线和空的进程表都不足以证明可打开设备。
+
+对于要求多个执行环境共用同一分配的 CANN 站点，可在暂停分配并排空时运行 `npu-job admin sharing-check on`。它只设置本站检查，保存在后端 `private/control.json`，默认关闭。不会修改驱动。启用前确认 `/proc/uda/udevice` 中每个就绪的本地实体都有可解析的共享标记，包括空闲设备。核对 `device-health`、`admin audit` 和 `queue --json` 后再恢复分配。若配置或驱动版本无法提供这些字段，请先验证适配方式。
+
+开启后，调度器暂时排除无法确认共享的 Device，节点在接单前再次核验。队列的 `sharing_blocks` 按 Device 标记原因。故障消失后自动恢复候选，人工 `drain` 仍然有效，已有作业不因此被终止。最后一次核验后驱动仍可能变化。更改驱动前必须进入维护窗口。关闭检查需先暂停并执行 `npu-job admin sharing-check off`。回退到不识别该检查的版本时，保持外部维护限制，逐项核对驱动配置。
+
+交还时若 `release_blocker` 是 `tasks_remaining`，检查该步残留任务。`driver_process` 表示目标设备上仍有未排除的驱动进程，`cgroup_unverified` 或 `driver_unverified` 表示无法核实。节点在有限时间内重试，复查用户进程树后才写交还回执。若交还回执已持久化且进程在移除活动租约前中断，重试时逐字段比对原租约，完全一致才完成清理。核验不通过时保留租约，Slurm 也可能排空整个节点。不要仅凭采样清除租约、恢复节点或重置驱动。
 
 ## 保养和对账
 
@@ -107,18 +119,18 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复已登记的主机设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1、2.2、2.3、2.4 或 2.5 更新
+## 从 2.1.1 至 2.7.1 更新
 
-先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.7.1 解包目录完成更新。
+先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.8.0 解包目录完成更新。
 
 ```bash
 ./npu-job-site update-policy
 ./npu-job-site verify
 ```
 
-若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.6.0 更新到 2.7.1 增加个人权限查询，需重启调度服务，原生 RPM 保持原版本。从 2.7.0 升级只更新客户端与资料。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
+若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.7.1 更新到 2.8.0 涉及提交钩子、策略 1.1.0 和设备核验，需排空并重载 Slurm 配置，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
 
-升级和归零分开执行。完成归零后，旧版无法识别当前批次的容器索引，不要直接降级后放行。仍在原批次时，回退前先还原站点配置与配套采样服务，在 2.7.1 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
+升级和归零分开执行。完成归零后，旧版无法识别当前批次的容器索引，不要直接降级后放行。仍在原批次时，回退前先还原站点配置与配套采样服务，在 2.8.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
 ## 从 2.0.0 或 2.1.0 更新
 

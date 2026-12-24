@@ -86,7 +86,7 @@ function slurm_job_submit(d, partitions, submit_uid)
             end
         end
     end
-    if kind=="i" then hard=hard<0 and interactive_seconds or math.min(hard,interactive_seconds) end
+    if kind=="i" and qr[1]~=1 then hard=hard<0 and interactive_seconds or math.min(hard,interactive_seconds) end
     local user_hold=d.priority==0 and 1 or 0
     if d.shared==0 or (d.reservation and d.reservation~="") or (d.tres_per_socket or ""):find("npu") or (d.tres_per_task or ""):find("npu") then
         return reject("当前共享节点按每节点 NPU 分配 / use per-node GRES on this shared node")

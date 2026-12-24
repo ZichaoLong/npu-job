@@ -21,7 +21,7 @@ from product import VERSION
 from native_jobs import rows
 from guide import MEMORY_STOP, qos_help, web_hint
 from arguments import build_parser, commands
-from policy import INTERACTIVE_SECONDS, public_rules
+from policy import QOS, interactive_limit, public_rules
 import interactive_session
 import containers
 from status_data import read_queue, read_status
@@ -94,7 +94,7 @@ def show_queue(args):
             target=device_list(j["mask"] or j["fixed"]) or f'任意 {j["n"]}'
             kind = "interactive" if j["interactive"] else "script"
             state=j.get("allocation_state",j["state"])
-            rem=("不限" if j["tier"]==1 else f'{j["remaining"]/60:.1f}m') if j["award"]>=0 else "—"
+            rem=("至交还" if j["tier"]==1 else f'{j["remaining"]/60:.1f}m') if j["award"]>=0 else "—"
             if j.get("current_guarantee"):
                 rem = "当前保障 " + rem
             if j.get("prefer_next"):
@@ -228,6 +228,8 @@ def main():
             assigned=sum(bin(j["mask"]).count("1") for j in q["jobs"] if j["state"]!="starting")
             print(f'{q.get("cluster",SITE["cluster"])} · {q.get("node",SITE["node"])} · 已持卡 {assigned}/{q.get("device_count",SITE["devices"])} NPU · 启动预留 {reserved} · 作业 {len(q["jobs"])}')
             print("调度快照", "过期" if data["queue_stale"] else "在线", "· 硬件采样", "不可用或过期" if data["hardware_stale"] else "在线")
+            if q.get("sharing_blocks"):
+                print("共享状态未确认，暂停新分配 · Device", ",".join(map(str, q["sharing_blocks"])))
             if not data["hardware_stale"]:
                 for device in data["hardware"]["devices"]:
                     hbm=device["hbm_mib"]
@@ -284,7 +286,12 @@ def main():
             print("每个账户的 standard 和 priority 作业合计最多有一份享受正式保障，其余作业可临时借卡。npu-job prefer JOBID 可指定下次优先保障哪份作业。")
         print("primary-wait 和 primary-preempt 脚本作业省略 --time 时可以不限时运行。")
         print(f'普通队排队分 {rules["formula"]} · 近期卡时 U 的半衰期为 {rules["half_life"]} 小时')
-        print(f'各档交互作业争取 {rules["terminal_target"]/60:g} 分钟内启动，最长 {rules["interactive_seconds"]/60:g} 分钟，每人 {rules["interactive_limit"]} 份。每份脚本作业全程最多让位 {rules["deferrals"]} 次，同一用户滚动 {rules["deferral_window"]/3600:g} 小时最多 {rules["user_deferrals"]} 次。')
+        limits = view.get("rules", {}).get("interactive_seconds_by_qos", {})
+        primary = [q for q in QOS if limits.get(q, 0) is None]
+        cap = f'最长 {rules["interactive_seconds"]/60:g} 分钟'
+        if primary:
+            cap = "、".join(primary) + " 省略 --time 时不限时，其他档" + cap
+        print(f'各档交互作业争取 {rules["terminal_target"]/60:g} 分钟内启动，{cap}，每人 {rules["interactive_limit"]} 份。每份脚本作业全程最多让位 {rules["deferrals"]} 次，同一用户滚动 {rules["deferral_window"]/3600:g} 小时最多 {rules["user_deferrals"]} 次。')
         print(f'每人最多 {rules["unfinished"]} 份未结束作业，同时最多运行 {rules["running"]} 份，最多 {rules["aging"]} 份累计有效等待时间。')
         print(f'收到抢占通知后，保存退出的宽限最长为 {rules["grace"]} 秒。')
         return
@@ -360,7 +367,7 @@ def main():
         if j.get("rank"):
             print(f'同档 {j["lane"]}队 #{j["rank"]} · {j["age_reason"]}')
         print(f'排队分 {j["S"]:.3f} · W {j["W"]:.3f}h · U {j["U"]:.3f} 卡时 · C {j["C"]}')
-        print("本轮保障剩余", "不限" if j["tier"]==1 and j["award"]>=0 else interval(j["remaining"]) if j["award"]>=0 else "尚未授予",
+        print("本轮保障剩余", "至交还" if j["tier"]==1 and j["award"]>=0 else interval(j["remaining"]) if j["award"]>=0 else "尚未授予",
               "· 已持卡",interval(j["held"]),"· 用户时限剩余",interval(j.get("budget")))
         print(f'临时借用 {"是" if j["loan"] else "否"} · 本轮保障外 {j["borrowed"]:.3f} 卡时 · 本轮中断 {j["cuts"]} 次')
         if not j["interactive"]:
@@ -400,9 +407,10 @@ def main():
     if not 1<=n<=SITE["devices"]:
         parser.error("request a supported number of logical devices")
     interactive = args.interactive
-    if interactive and (args.time or 0)>INTERACTIVE_SECONDS:
-        parser.error(f"交互硬时限为 {INTERACTIVE_SECONDS//60}m")
     q = args.qos
+    limit = interactive_limit(QOS[q][0])
+    if interactive and limit is not None and (args.time or 0)>limit:
+        parser.error(f"{q} 交互硬时限为 {limit//60}m")
     ticket=os.environ.pop("NPU_JOB_TEST_TICKET","-")
     gres=",".join(f"npu:id{i:02}:1" for i in sorted(dev)) if dev else f"npu:{n}"
     opts=[f"--gres={gres}",f"--comment=as1:{ticket}:{int(not args.no_backfill)},{args.time or -1},{'i' if interactive else 'b'}"]

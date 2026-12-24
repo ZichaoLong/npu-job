@@ -9,7 +9,7 @@ from settings import SITE
 BASE = Path("/var/lib/npu-job-scheduler")
 RUN = Path("/run/npu-job-scheduler")
 BIN = Path(SITE["client_bin"])
-POLICY_VERSION = "1.0.0"
+POLICY_VERSION = "1.1.0"
 
 @contextlib.contextmanager
 def dispatch_lock():

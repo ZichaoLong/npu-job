@@ -40,6 +40,13 @@ def exercise(root, role):
     run(previous, "install", "--profile", config)
     run(current, "update-policy")
     run(current, "verify")
+    assert (root / "usr/local/share/npu-job/VERSION").read_text().strip()==site["VERSION"]
+    skill = root / "usr/local/share/npu-job/skills/npu-job"
+    for item in ("SKILL.md", "public.json", "references/allocation.md"):
+        assert (skill/item).read_bytes() == (current/"skills/npu-job"/item).read_bytes()
+    if role=="standalone":
+        template=(root/"etc/slurm/job_submit.lua").read_text()
+        assert "qr[1]~=1" in template and "@INTERACTIVE_SECONDS@" not in template
     options = ["configure-direct", "--profile", "/profile.json", "--rule", baseline]
     revoke = [*options, "--revoke", "first"]
     if role == "standalone":
@@ -81,6 +88,9 @@ def exercise(root, role):
         assert b"first" not in rule.read_bytes()
         run(current, *options, "--revoke", "second")
         assert b"u:second" not in rule.read_bytes()
+        run(current,"verify")
+        empty=json.loads((root / "etc/npu-job/site.json").read_text())
+        assert empty["direct_owners"]==[] and empty["owners"]==["first","second"]
         run(current, *options, "--grant", "second")
         run(current, *options, "--grant", "first")
         assert rule.read_bytes() == original

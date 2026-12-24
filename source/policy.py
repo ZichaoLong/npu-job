@@ -30,10 +30,15 @@ GUARANTEE = ((0, 43200, 21600, 14400, 10800, 7200, 7200, 3600, 3600)
              + (2400,) * max(0, DEVICE_COUNT - 8))[:DEVICE_COUNT + 1]
 OCCUPIED = {"starting", "running", "saving", "ending"}
 
+def interactive_limit(tier):
+    return None if tier == 1 else INTERACTIVE_SECONDS
+
+
 def public_rules():
     return dict(guarantees=list(GUARANTEE[1:DEVICE_COUNT+1]),default_tier=3,half_life=HALF_LIFE_HOURS,
                 formula=f"S = W + {USAGE_BONUS}/(1+U/{USAGE_SCALE}) − C/{CARD_SCALE}",
                 interactive_limit=1,interactive_seconds=INTERACTIVE_SECONDS,terminal_target=TERMINAL_TARGET,
+                interactive_seconds_by_qos={q:interactive_limit(t) for q,(t,_) in QOS.items()},
                 release_allowance=RELEASE_ALLOWANCE,start_review_seconds=START_REVIEW_SECONDS,
                 deferrals=MAX_DEFERRALS,user_deferrals=MAX_USER_DEFERRALS,deferral_window=DEFERRAL_WINDOW,unfinished=MAX_JOBS,running=MAX_RUNNING,
                 aging=MAX_AGING,guarantees_per_user=1,grace=GRACE_SECONDS)
@@ -123,8 +128,12 @@ class Job:
             raise ValueError("invalid device count or tier")
         if self.fixed and (self.fixed & ~ALL or count(self.fixed) != self.n):
             raise ValueError("invalid fixed devices")
-        if self.interactive:
-            self.hard = min(INTERACTIVE_SECONDS, self.hard) if self.hard >= 0 else INTERACTIVE_SECONDS
+        self.apply_interactive_limit()
+
+    def apply_interactive_limit(self):
+        limit = interactive_limit(self.tier)
+        if self.interactive and limit is not None:
+            self.hard = min(limit, self.hard) if self.hard >= 0 else limit
 
     def tie(self):
         return tuple(map(int, self.key.split("_")))

@@ -229,6 +229,7 @@ class Service:
             return False
         if base:
             j.tier,j.mode=base,"preempt"
+            j.apply_interactive_limit()
         else:
             j.eligible,j.native_ready=False,False
         j.intent=0
@@ -598,7 +599,9 @@ class Service:
                     reason="用户挂起" if j.user_hold else "等待依赖、开始时间或账户登记"
                 else:
                     target,window,prior=p.waits.get(j.key,(j.fixed,math.inf,[]))
-                    if not p.frozen and not prior and math.isfinite(window) and window>p.now:
+                    if j.fixed & p.offline or len(ids(ALL & ~p.offline)) < j.n:
+                        reason="等待暂停分配的 Device 恢复"
+                    elif not p.frozen and not prior and math.isfinite(window) and window>p.now:
                         eta=window
             elif j.state=="running" and j.loan:
                 for source in j.loan_windows:
@@ -625,6 +628,9 @@ class Service:
                                     state=other.state,condition=f"{qos(other)} 作业{condition}"))
             next_queue=("交互结束" if j.interactive else "按保障余额优先恢复" if j.remaining>0 and j.award>=0 else
                         "普通队，保留累计有效队龄" if j.loan else "普通队，新一轮队龄")
+            release = node.release_status(j.native,j.restarts) if j.mask else None
+            if release:
+                reason = "等待核验设备释放 · " + release
             history = self.history(j.key)
             confirmed = j.awaiting_generation if j.awaiting_generation >= 0 else j.restarts
             items.append(dict(requeues=confirmed, runs=history["runs"][-20:], total=len(history["runs"]),
@@ -636,7 +642,7 @@ class Service:
                                             "保障外续跑" if j.tier != 1 and j.award >= 0 and j.remaining <= 0 else "正式持卡"}[j.state],
                 user_counts=counts[j.uid],native=j.native,attempt=j.attempt,awaiting_generation=j.awaiting_generation,
                 start_reason=j.start_reason,retry_at=j.retry_at,notice_status=j.notice_status,
-                interactive=j.interactive,backfill=j.backfill,eligible=j.eligible,aging=j.key in aging,
+                release_blocker=release,interactive=j.interactive,backfill=j.backfill,eligible=j.eligible,aging=j.key in aging,
                 W=w,U=u,C=c,S=p.score(j),qos=qos(j),deferrals=len(j.deferrals),
                 current_guarantee=j.owns_round(),prefer_next=j.prefer_next and j.reason != "cancel",
                 preference_reason=j.preference_reason,terminal_ready=j.terminal_ready,held=j.held,hard=j.hard,remaining=j.remaining,
@@ -648,6 +654,7 @@ class Service:
                 budget=None if math.isinf(j.budget()) else j.budget(),
                 deadline=j.deadline,award=j.award,restarts=j.restarts,entered=j.entered))
         publish(RUN/"queue.json",json.dumps(dict(at=p.now,epoch=self.epoch,frozen=p.frozen,offline=ids(p.offline),
+                sharing_blocks=getattr(self,"sharing_blocks",{}),
                 cluster=SITE["cluster"],node=SITE["node"],device_count=SITE["devices"],version=POLICY_VERSION,rules=public_rules(),pause_reason=self.block_reason if p.frozen else "",jobs=items),ensure_ascii=False))
 
     def tick(self):
@@ -673,7 +680,8 @@ class Service:
             self.healthy_until=now+3
         ctl=BASE/"private"/"control.json"
         config=json.loads(ctl.read_text()) if ctl.exists() else {}
-        p.offline=int(config.get("offline",0))
+        self.sharing_blocks=node.sharing_blocks(config)
+        p.offline=int(config.get("offline",0)) | sum(1 << i for i in self.sharing_blocks)
         p.frozen=bool(config.get("frozen",False)) or not self.node_ready
         times=[]
         for key in p.jobs.keys() | raw.keys():

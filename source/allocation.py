@@ -52,9 +52,10 @@ def step_devices(step, hosts):
     if not match:
         return None
     count = int(match[1])
-    if count == len(hosts):
+    parts = (tres.get("per", {}).get("node") or "").split(",")
+    if count == len(hosts) and not any(part.startswith("gres/npu:") and
+                                       not re.fullmatch(r"gres/npu:\d+",part) for part in parts):
         return hosts
-    parts = tres["per"]["node"].split(",")
     ids = sorted(int(m[1]) for part in parts
                  if (m := re.fullmatch(r"gres/npu:id(\d+):1", part)))
     if len(set(ids)) == len(ids) == count and set(ids) <= set(hosts):
@@ -160,6 +161,8 @@ def allocation():
     if row:
         timing = dict(limit_kind="unlimited" if row["hard"] < 0 else "finite",
                       remaining_seconds=row["budget"],
+                      guarantee_kind=("pending" if row["state"]=="starting" else "loan" if row["loan"] else
+                                      "until_release" if row["tier"]==1 else "timed"),
                       guarantee_remaining_seconds=None if row["state"] == "starting" else row["remaining"],
                       loan=row["loan"], state=row["state"])
         termination = termination_info(row, snap["rules"]["grace"])
@@ -180,4 +183,7 @@ def display(view):
           "· Generation", alloc["generation"], "· Attempt", alloc["attempt"])
     print("作业设备 / Host devices", alloc["host_devices"])
     print("作业步 / Step devices", step["host_devices"] if step["host_devices"] is not None else "未知 / unknown")
-    print("应用编号请用 npu-job devices 核对。完整分配见 npu-job allocation --json。")
+    if view["time"]:
+        t = view["time"]
+        print("用户时限剩余", "不限" if t["limit_kind"] == "unlimited" else f'{t["remaining_seconds"]:.0f}s')
+    print("授权不代表设备空闲。需要打开设备核对应用编号时用 npu-job devices。")

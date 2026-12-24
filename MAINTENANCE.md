@@ -21,7 +21,7 @@ python3 -B source/tests/audit_week.py /tmp/npu-job-week
 python3 -B source/bundle/build.py dist
 ```
 
-在两台独立的、可销毁的 HCE 虚拟机中分别以 root 执行。要求主机名 `npu-lab01`、内核参数 `npu_lab=1`、无设备直通、合成用户 labuser、真实 systemd 与可启动的 MUNGE 和 MariaDB。校验后解包到 /release。shared 测试需先装开发池并预留 CPU 0。用例创建测试用户、合成设备、真实 Slurm 服务和专用数据库。每次使用全新镜像。物理计算与通信、驱动释放和宿主 PAM/systemd 启动须在目标硬件另行验收。
+在两台独立的、可销毁的 HCE 虚拟机中分别以 root 执行。要求主机名 `npu-lab01`、内核参数 `npu_lab=1`、无设备直通、合成用户 labuser、真实 systemd 与可启动的 MUNGE 和 MariaDB。校验后解包到 /release。shared 测试需先装开发池并预留 CPU 0。用例创建测试用户、合成设备、真实 Slurm 服务和专用数据库。每次使用全新镜像。升级演练另将核过摘要的 2.7.1 解包目录放在虚拟机的 `/previous`，执行下述测试时增加 `NPU_TEST_UPGRADE=1`。该分支验证升级、回退、再次升级和账户、冻结状态及批次保留。物理计算与通信、驱动释放和宿主 PAM/systemd 启动须在目标硬件另行验收。
 
 ```bash
 NPU_TEST_RESOURCES=host NPU_TEST_DEVICES=32 bash /release/qualification/live-role.sh

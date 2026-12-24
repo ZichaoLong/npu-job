@@ -9,7 +9,7 @@ description: Submit, inspect or connect to NPU jobs on an npu-job cluster. Use f
 
 ## 选择运行方式
 
-- 先看 `npu-job queue --json`。已有本人的合适作业可用 `npu-job connect JOBID`，退出附加终端不会取消原作业。脚本可用 `npu-job connect JOBID -- COMMAND`。
+- 先看 `npu-job queue --json`。已有本人的合适作业可用 `npu-job connect JOBID`，可同时连接多个附加终端，退出附加终端不会取消原作业。交互作业须保留主终端。按 `npu-job policy --json` 的 `rules.interactive_seconds_by_qos` 查时限，`null` 表示可不限时。旧版缺少该字段时按 `interactive_seconds`。脚本可用 `npu-job connect JOBID -- COMMAND`。
 - 在项目目录提交 `npu-job submit --json -n 2 -- python train.py`，按实际需求选数量。需要终端时用 `npu-job submit --interactive`。先查本站软件环境帮助，在同一个 shell 加载环境并提交。宿主连接步继承发起连接的终端环境。
 - 镜像任务用 `npu-job submit --image IMAGE -v "$PWD:/work" -w /work -- python train.py`。确认本地 Podman 镜像和容器内依赖。按需挂载代码和输出路径。默认连接既有容器，`connect JOBID --host` 进入宿主作业步。详见 `/usr/local/share/npu-job-images.md`。
 - `npu-job show JOBID --json` 查等待原因、阻塞者、临时借卡、同档保障与累计持卡时限。按需查 `npu-job help prefer`、`hold`、`resume`、`cancel`。确认用户意图和作业身份后再更改队列。完整规则见 `/usr/local/share/npu-job.md`。

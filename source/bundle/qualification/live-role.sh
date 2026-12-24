@@ -56,7 +56,28 @@ PY
 getfacl -p /dev/davinci[0-9]* /dev/{davinci_manager,devmm_svm,hisi_hdc} > /root/original.acl
 cd /release
 ./npu-job-site preflight --profile /root/profile.json
-./npu-job-site install --profile /root/profile.json
+if [[ ${NPU_TEST_UPGRADE:-0} == 1 ]]; then
+    # Provision /previous from the separately verified 2.7.1 archive in this VM.
+    (cd /previous && sha256sum --quiet -c SHA256SUMS && ./npu-job-site install --profile /root/profile.json)
+    test "$(npu-job --version)" = "npu-job 2.7.1"
+    npu-job admin pause
+    npu-job admin accounts >/run/role-test/accounts-before
+    old_epoch=$(cat /var/lib/npu-job-scheduler/public/epoch)
+    ./npu-job-site update-policy
+    ./npu-job-site verify
+    ./npu-job-site update-policy --revert
+    /previous/npu-job-site verify
+    test "$(npu-job --version)" = "npu-job 2.7.1"
+    ./npu-job-site update-policy
+    test "$(npu-job --version)" = "npu-job 2.8.0"
+    test "$old_epoch" = "$(cat /var/lib/npu-job-scheduler/public/epoch)"
+    npu-job admin accounts | diff /run/role-test/accounts-before -
+    npu-job queue --json | python3 -c 'import json,sys;q=json.load(sys.stdin);assert q["frozen"] and q["version"]=="1.1.0"'
+    npu-job admin resume
+    echo POLICY_UPDATE_REVERT_RESULT=0
+else
+    ./npu-job-site install --profile /root/profile.json
+fi
 ./npu-job-site install --profile /root/profile.json
 ./npu-job-site verify
 ./npu-job-site configure-web --port 8793 --ssh-alias npu-lab01
@@ -65,8 +86,16 @@ mkdir -p /tmp/frontend-fixture/api
 curl -fsS http://127.0.0.1:8793/api/status > /tmp/frontend-fixture/api/status
 curl -fsS http://127.0.0.1:8793/api/queue > /tmp/frontend-fixture/api/queue
 npu-job admin open labuser
+# This lab has no UDA driver. Enabling the check must block all new Devices.
+npu-job admin pause
+npu-job admin sharing-check on
+python3 -B /release/qualification/sharing-check.py on
+npu-job admin sharing-check off
+python3 -B /release/qualification/sharing-check.py off
+npu-job admin resume
 python3 -B /release/qualification/resource-placement.py
 python3 -B /release/qualification/interactive-limit.py
+python3 -B /release/qualification/primary-sessions.py
 python3 -B /release/qualification/native-array.py
 python3 -B /release/qualification/window-receipts.py
 j=$(cd /tmp && setpriv --reuid=labuser --regid=labuser --init-groups sbatch --parsable --gres=npu:1 --hold --wrap=true)

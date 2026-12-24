@@ -7,6 +7,24 @@
 3. 验证高档回收、同档保障用完后的回收及临时借卡转为正式分配。比较 JobID、进程、驱动上下文、保障余额和卡时。回收后的下一轮只能在原上下文释放后启动。
 4. 两种 CPU 和内存模式分别检查实际作业与登录会话的 cgroup。共享池按配置预留 CPU 和内存，并单独检查系统服务及管理员会话的资源位置。
 
+## 分配范围和多终端
+
+在隔离环境使用普通测试账户，按物理拓扑选择同一块 Card 上的不同 Device 和跨 Card 的不同 Device。先分别测宿主和镜像，再同时运行不同用户以及同用户不同作业。先采集无主动探测的对照。保持同一作业的主终端打开，多个终端同时连接、退出、再连接。核对分配标识相同、步骤不同。结束主命令、断开主终端、取消、超时、强制结束和抢占后分别核验进程树、驱动采样、回执和下一次实际计算。检查点重排核对新一轮授权和编号，拒绝旧容器记录。测试同一分配内并行程序，覆盖宿主、镜像和 `connect JOBID --host`。
+
+从解包目录运行以下程序。把 `D` 替换为本次完整作业与步骤共同获配的 Device 列表，`OTHER` 为测试管理员预留且未分配给该作业的编号。容器内按只读方式挂入脚本，增加 `--container`，在容器自身环境执行。各探测放在不同进程，避免复用已初始化的运行时。只有获准的专用维护窗口可以进行后四项测试。
+
+```bash
+python3 qualification/device-boundary.py --expect D
+python3 qualification/device-boundary.py --expect D --maintenance --check torch --hold 30
+python3 qualification/device-boundary.py --expect D --maintenance --check nodes --excluded OTHER
+python3 qualification/device-boundary.py --expect D --maintenance --check cann
+npu-job devices --json
+```
+
+`nodes` 要求每个授权节点可打开，其余宿主节点返回 EPERM 或 EACCES，容器也可完全不映射。EBUSY、EIO 和宿主文件缺失均不能证明访问控制有效。`cann` 和 `torch` 都要求可见编号一一映射且覆盖完整预期集合。用未过滤的全步环境验收，按需指定 `--library`。`torch` 做张量分配、同步和结果校验。独立检查 HBM 变化、驱动控制接口和厂商隔离保证，不能仅凭可见性判断数据或控制面隔离。显存分配或计算越界时停止验收，保持未开放。
+
+两种 primary 分别运行超过一小时，核对无时限及显式长时限。再测试普通档和优先档到期、临时授权撤回、同人第二份交互被拒、多人不同 Device 并行。用 `npu-job admin device-health` 检查驱动缺失、只部分共享和恢复后的行为。合成环境须能独立验证这些故障分支，真实设备的共享配置、复位影响和通信需由部署方另行验收。
+
 ## 统一层级验收
 
 - 检查 `systemctl show slurmd -p Slice -p Delegate` 与 `systemctl show slurmstepd.scope -p ControlGroup`。对实际步骤核对 `/proc/PID/cgroup`，作业路径应包含正确的 JobID、步骤和任务。确认作业外、已分配及未分配设备的打开结果，单看环境变量不足以确认隔离。

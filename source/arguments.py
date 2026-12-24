@@ -56,6 +56,9 @@ def admin_commands(parser):
         add(group, name, summary, detail=detail).add_argument("user", metavar="USER", help="系统账户名")
     add(group, "accounts", "列出登记账户、提交开关、默认和可选 QoS")
     add(group, "status", "查看调度快照、队列及排空的设备")
+    add(group, "device-health", "只读核对调度、租约、共享状态和最近一次驱动采样")
+    add(group, "sharing-check", "是否要求新分配确认驱动已开启共享，限暂停分配时设置").add_argument(
+        "mode", choices=("on", "off"), help="只设置检查，不改变驱动")
     add(group, "audit", "核对队列、设备分配与实际运行状态")
     report = add(group, "report", "汇总等待时间、抢占恢复、回填和设备用量")
     report.add_argument("--hours", type=int, default=168, metavar="HOURS", help="向前统计的小时数，默认 168")
@@ -95,7 +98,7 @@ def build_parser():
                            "npu-job submit --interactive --time 30m", EXAMPLES["image"], EXAMPLES["debug"]))
     submit.add_argument("--json", action="store_true", help="脚本作业返回 JSON 提交结果")
     submit.add_argument("--interactive", "--shell", action="store_true",
-                        help=f"获配后打开交互终端，最长 {INTERACTIVE_SECONDS // 60} 分钟")
+                        help=f"保持主终端打开。两种 primary 省略 --time 时不限时，其他档最长 {INTERACTIVE_SECONDS // 60} 分钟")
     devices = submit.add_mutually_exclusive_group()
     devices.add_argument("-n", "--npus", type=int, metavar="N", help="申请 N 个逻辑 Device，默认 1 个")
     devices.add_argument("--device-ids", metavar="ID[,ID…]", help="申请指定的一组设备，例如 0,1")
@@ -116,7 +119,7 @@ def build_parser():
     show.add_argument("job", metavar="JOBID", help=JOBID)
     for command in (queue, status, show):
         command.add_argument("--json", action="store_true", help="输出一次 JSON 快照")
-    connect = add(group, "connect", "进入本人运行中的作业容器或宿主作业步",
+    connect = add(group, "connect", "在本人运行中的作业另开终端，可多次连接。退出附加终端不结束作业",
                   examples=(EXAMPLES["connect"], "npu-job connect JOBID -- python -V"))
     connect.add_argument("--node", metavar="NODE", help="选择该作业分配到的节点，写在 JOBID 前")
     connect.add_argument("--host", action="store_true", help="进入获配宿主作业步。默认进入当前作业容器（如有）")
