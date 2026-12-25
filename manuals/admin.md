@@ -267,7 +267,7 @@ npu-job admin resume
 
 ### 迁移已有直用名单
 
-2.7.1 单机后端已使用旧直用规则时，先保留受保护的独立维护门及其原始副本、已安装清单、部署 profile、设备 ACL、规则、账户与冷备。确认暂停且所有工作负载退出。旧配置的用户必须全部匹配。仅对逐节点确认的额外授权逐个传 `--adopt USER`，不改动其 QoS。预览仅核对配置，实际执行还需设备空闲。
+2.7.1 单机后端已使用旧直用规则时，先保留受保护的独立维护门及其原始副本、已安装清单、部署 profile、设备 ACL、规则、账户与冷备。确认暂停且所有工作负载退出。在维护窗口中使用已校验的新发行目录执行 `/usr/bin/python3 -EsB source/admin.py backup --cold --keep-maintenance /root/gate.copy /root/new-cold-backup` 可在升级前保留外部维护门完成冷备。此步骤会停启控制器，旧版备份用对应版本恢复。旧配置的用户必须全部匹配。仅对逐节点确认的额外授权逐个传 `--adopt USER`，不改动其 QoS。预览仅核对配置，实际执行还需设备空闲。
 
 ```sh
 ./npu-job-site prepare-access --profile /root/site.json --rule /etc/udev/rules.d/99-zz-host.rules --keep-maintenance /root/gate.copy --dry-run

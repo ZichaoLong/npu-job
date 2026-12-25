@@ -206,3 +206,33 @@ class ACL(unittest.TestCase):
                               dict(devices=[dict(row,processes=1,users={"a":[1,12]})])):
                 with patch.dict(data,diagnosis), self.assertRaises(ValueError):
                     a.idle({"devices":1})
+
+
+class ColdSnapshot(unittest.TestCase):
+    def test_external_gate_kept_on_success_and_failure(self):
+        import admin
+        with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+            root = Path(work)
+            (root/"admission").mkdir()
+            (root/"node/active").mkdir(parents=True)
+            gate=root/"admission/maintenance"
+            gate.write_text("external maintenance\n")
+            (root/"queue.json").write_text('{"jobs":[],"frozen":true}')
+            for field in ("BASE", "RUN", "PRIVATE"):
+                stack.enter_context(patch.object(admin,field,root))
+            stack.enter_context(patch.object(a,"match_gate",side_effect=lambda p:gate.read_text()))
+            stack.enter_context(patch.object(a,"drained"))
+            stack.enter_context(patch.object(admin,"cmd",return_value=""))
+            stack.enter_context(patch.object(admin,"native_controller_active",return_value=False))
+            backup=stack.enter_context(patch.object(admin,"backup",return_value="ok"))
+            self.assertEqual(admin.cold_backup("folder","saved"),"ok")
+            with self.assertRaises(ValueError):
+                admin.cold_backup("folder")
+            backup.side_effect=OSError("snapshot interrupted")
+            with self.assertRaises(OSError):
+                admin.cold_backup("folder","saved")
+            self.assertEqual(gate.read_text(),"external maintenance\n")
+            backup.side_effect=lambda *args:gate.write_text("another operation\n")
+            with self.assertRaisesRegex(ValueError,"changed"):
+                admin.cold_backup("folder","saved")
+            self.assertEqual(gate.read_text(),"another operation\n")

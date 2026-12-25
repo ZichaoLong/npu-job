@@ -121,10 +121,15 @@ def native_controller_active():
     return False
 
 
-def cold_backup(folder):
+def cold_backup(folder, keep=None):
     gate=BASE/"admission/maintenance"
-    if gate.exists(): raise ValueError("maintenance is already in progress")
-    publish(gate,"closed for cold snapshot\n")
+    text="closed for cold snapshot\n"
+    if keep:
+        gate_id=access.match_gate(Path(keep))
+        access.drained()
+    else:
+        if gate.exists(): raise ValueError("maintenance is already in progress")
+        publish(gate,text)
     resume=False
     try:
         # All new RPCs now see the gate. A cold backup does not cancel jobs.
@@ -142,7 +147,13 @@ def cold_backup(folder):
     finally:
         if resume:
             subprocess.run(["systemctl","start","slurmctld"],check=True)
-        gate.unlink(missing_ok=True)
+        if keep:
+            if access.match_gate(Path(keep))!=gate_id:
+                raise ValueError("maintenance gate changed during cold backup")
+        elif gate.read_text()==text:
+            gate.unlink()
+        else:
+            raise ValueError("unexpected maintenance gate after cold backup")
 
 def backup(folder):
     folder=Path(folder).absolute()
@@ -410,8 +421,12 @@ def main():
             if action=="preview":
                 uid=pwd.getpwnam(args.user).pw_uid
                 result={"account":authorized(uid),"jobs":[j for j in result["jobs"] if j["uid"]==uid]}
-        elif action in ("backup","restore"):
-            result=((cold_backup if args.cold else backup) if action=="backup" else restore)(args.folder)
+        elif action=="backup":
+            if args.keep_maintenance and not args.cold:
+                raise ValueError("--keep-maintenance requires --cold")
+            result=cold_backup(args.folder,args.keep_maintenance) if args.cold else backup(args.folder)
+        elif action=="restore":
+            result=restore(args.folder)
         elif action in ("pause","resume","drain","undrain"):
             if action in ("pause","resume"):
                 config["frozen"]=action=="pause"

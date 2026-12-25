@@ -84,7 +84,7 @@ def identity(name):
     need(re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", name), "invalid login name")
     try:
         u = pwd.getpwnam(name)
-        need(1000 <= u.pw_uid < 65534 and u.pw_name == pwd.getpwuid(u.pw_uid).pw_name == name
+        need(1000 <= u.pw_uid != 65534 and u.pw_name == pwd.getpwuid(u.pw_uid).pw_name == name
              and Path(u.pw_shell).name not in ("false", "nologin") and name != "HwHiAiUser",
              f"expected a unique developer identity: {name}")
         return u.pw_uid
@@ -206,11 +206,12 @@ def idle(site, names=None, after=0):
             continue
 
 
-def drained():
+def drained(*, stopped=False):
     need(read(CONTROL).get("frozen") is True, "run npu-job admin pause first")
-    view = read(RUN / "queue.json")
-    need(view["frozen"] and not view["jobs"] and 0 <= time.time()-view["at"] <= 8,
-         "wait for a fresh paused, empty scheduler snapshot")
+    if not stopped:
+        view = read(RUN / "queue.json")
+        need(view["frozen"] and not view["jobs"] and 0 <= time.time()-view["at"] <= 8,
+             "wait for a fresh paused, empty scheduler snapshot")
     need(not subprocess.check_output([BIN/"squeue", "-a", "-h", "-o", "%i"], timeout=8).strip(),
          "native jobs remain")
     for d in (PRIVATE/"node/active", BASE/"grants"):

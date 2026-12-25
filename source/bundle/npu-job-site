@@ -377,7 +377,10 @@ class Install:
             if receipt.get("keep_gate", gate_id) != gate_id and m["phase"] != "installed":
                 raise ValueError("maintenance gate changed during upgrade")
             receipt["keep_gate"] = gate_id
-            access.drained()
+            # A stopped scheduler cannot refresh its public queue on an interrupted retry.
+            stopped = m["phase"] == "updating-policy" and backend.run(
+                "systemctl","show","npu-job-scheduler","-p","ActiveState","--value") == "inactive"
+            access.drained(stopped=stopped)
         if self.live and "backend" in m:
             import access
             site = profile(m["profile"])
@@ -402,8 +405,9 @@ class Install:
                 admin_lock = locks.enter_context(self.path("/var/lib/npu-job-scheduler/private/admin.lock").open("a"))
                 fcntl.flock(admin_lock, fcntl.LOCK_EX)
                 if keep:
-                    access.match_gate(keep)
-                    access.drained()
+                    if access.match_gate(keep) != gate_id:
+                        raise ValueError("maintenance gate changed before reload")
+                    access.drained(stopped=stopped)
                 backend.run("systemctl","stop","npu-job-scheduler.service")
             if self.live and "backend" in m and not revert:
                 access.initialize()
