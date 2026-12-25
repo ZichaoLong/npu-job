@@ -193,7 +193,7 @@ def gate():
 
 
 def policy_snapshot():
-    files = [Path("/etc/npu-job/site.json"), REGISTRY/"manifest.json", PRIVATE/"control.json"]
+    files = [Path("/etc/npu-job/site.json"), REGISTRY/"manifest.json", PRIVATE/"control.json", PRIVATE/"access.json", BASE/"admission/access"]
     files += list(Path("/etc/slurm").glob("*"))
     files += list((BASE/"admission").glob("user-*")) + list((BASE/"public").glob("open-*"))
     return {str(p):sha(p) for p in files if p.is_file()}

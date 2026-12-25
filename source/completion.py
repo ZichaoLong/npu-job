@@ -35,7 +35,7 @@ def job_ids(action):
 def account_names(action):
     if os.geteuid() != 0 or SITE["control_ssh"]:
         return
-    if action == "enroll":
+    if action in ("enroll", "direct"):
         for user in pwd.getpwall():
             if user.pw_uid >= 1000 and user.pw_uid != 65534 and Path(user.pw_shell).name not in ("nologin", "false"):
                 yield user.pw_name
@@ -147,6 +147,8 @@ def candidates(parser, words):
     if help_topic:
         before = before[1:]
     children = commands(parser)
+    if os.geteuid() != 0:
+        children = {k:v for k,v in children.items() if k != "admin"}
     while children and before:
         parser = children.get(before[0])
         if parser is None:

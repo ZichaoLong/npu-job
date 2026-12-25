@@ -119,7 +119,7 @@ systemctl stop slurmdbd
 
 从已核验的发行目录运行 `./npu-job-site preflight --profile PROFILE`、`install --profile PROFILE`、`verify`。完整退役时先排空队列和节点租约，再在已装发行目录执行 `./npu-job-site remove`。它核对所有权、保存冷备份、恢复已登记的主机设备 ACL，并撤下产品服务和原生 Slurm RPM。安装被中断时可以重试同一条命令或使用 `rollback`。卸载输出会给出备份目录。 [主机设置](host.md) · [设备验收](verification.md#设备验收)
 
-## 从 2.1.1 至 2.7.1 更新
+## 从 2.1.1 至 2.7.2 更新
 
 先在已部署发行目录执行 `./npu-job-site verify`，备份安装清单和站点自有页面、配置。使用 2.8.0 解包目录完成更新。
 
@@ -128,7 +128,7 @@ systemctl stop slurmdbd
 ./npu-job-site verify
 ```
 
-若涉及后端，升级前排空队列。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.7.1 更新到 2.8.0 涉及提交钩子、策略 1.1.0 和设备核验，需排空并重载 Slurm 配置，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
+先暂停分配并排空队列。若有旧直用规则，按下文提前迁移。安装器在维护期间暂时关闭提交，重启调度器、看门狗与网页。从 2.7.1 更新到 2.8.0 涉及提交钩子、策略 1.1.0 和设备核验，需排空并重载 Slurm 配置，原生 RPM 保持原版本。独立管理的开发池及站点采样服务按[主机说明](host.md)同步更新。升级后检查网页、npu-job admin audit 与定时器。
 
 升级和归零分开执行。完成归零后，旧版无法识别当前批次的容器索引，不要直接降级后放行。仍在原批次时，回退前先还原站点配置与配套采样服务，在 2.8.0 目录执行 `./npu-job-site update-policy --revert`，使用原发行目录运行 `verify`。新版静态页和可选资源服务由站点单独管理，回退前保留备份。
 
@@ -240,15 +240,40 @@ journalctl --user -u npu-job-containers.service
 
 ## 变更作业外设备直用权限
 
-仅单机计算后端支持。部署清单中的 `owners` 决定长期 QoS 资格，`direct_owners` 单独控制作业外设备访问。只修改后者。由 root 保存部署清单与现行 udev 基线。基线须与 `host/devices/render-rule.py` 的输出一致，文件名应排在作业组规则之前。先核对厂商属主、账户 UID 和现行设备清单。
+全站只有一种设备使用模式。初装为 `scheduled`，普通账户只能随作业获配。切到 `direct` 后 Slurm 保持运行，提交、分配和节点接单均关闭。直用账户可以访问整机设备，自行协调使用。驱动共享、设备授权和调度 QoS 分别管理。切换不会改变账户档位、提交开关、历史记录或驱动设置。
+
+先安排静默窗口，排空作业和驱动进程，禁止并行变更身份和设备。root 在计算后端运行以下命令。全站切换须核对预览中的用户名、UID、当前与目标权限，使用本次预览的确认码。
 
 ```sh
-./npu-job-site configure-direct --profile /root/site.json --rule /etc/udev/rules.d/99-zz-host.rules --revoke USER --dry-run
+npu-job admin access
+npu-job admin pause
+npu-job admin access direct --dry-run
+npu-job admin access direct --confirm TOKEN
+npu-job admin direct grant USER --dry-run
+npu-job admin direct grant USER
+npu-job admin direct
+npu-job admin direct revoke USER
+npu-job admin access scheduled --dry-run
+npu-job admin access scheduled --confirm TOKEN
+npu-job admin audit
+npu-job admin resume
 ```
 
-核对预览后去掉 `--dry-run`。恢复时使用 `--grant USER`。先排空调度作业，确认受影响账户已关闭设备句柄，保留主机其他直用授权。安装器临时阻止提交，更新主机规则、运行配置、部署清单、设备访问权限及退役基线，保留空作业组。撤销权限不关闭已有进程。变更期间避免另行初始化驱动、改账户或使用设备。
+- 首次启用前确认主机驱动适配、设备节点和 udev 冷启动权限。需核验全部设备共享的部署在预览和执行时均加 `--require-shared`。此要求会持久保存，检查失败时禁止新授权和恢复发放。命令不会修改驱动。
+- 直用名单保存在计算节点的私有状态中，切回调度时撤掉节点上的个人 ACL，保留名单供下次复核。调度模式允许从名单移除账户。删除、停用或复用 UID 前先撤权。设备重建、重启后保持冷启动权限，核对账户与驱动后重新预览和确认 `access direct`。勿把个人 ACL 写入 udev。
+- `roster` 为保留名单，`applied` 为上次完成的写入，`actual_uids` 为逐节点实测。遇到 `healthy=false` 查 `problems`。设备忙时先等程序和容器自行结束。撤权后等待下一次驱动采样。ACL 不会强制关闭已有句柄。站点仍需验证进程和容器清理、驱动释放与跨会话使用。
+- 操作中断时先查看 `admin access`，暂停其他维护。确认全部直用任务结束后预览 `npu-job admin access recover --dry-run`，复核并用 `--confirm TOKEN` 执行。恢复会清除已知个人权限、保持停发，未完成的新增不会自动获得授权。未知 ACL、身份变更和外部维护门须独立核查。
+- 回退、归零和卸载在调度模式下进行，先排空并暂停。恢复冷备使用同一批次、无维护门的调度快照。单独备份私有访问记录和设备基线，禁止将旧主机的直用权限直接恢复到新主机。
 
-失败时自动尝试恢复原配置。中途断电或恢复失败时，保留管理员入口，停止其他维护，核对清单和 UID 后运行 `./npu-job-site configure-direct --recover --dry-run` 和 `./npu-job-site configure-direct --recover`。遇到独立修改先人工核对。最后运行 `verify` 并检查普通登录、用户服务、真实作业分配和释放。以后卸载使用最近一次成功应用的主机直用名单，只撤下作业组。
+### 迁移已有直用名单
+
+2.7.1 单机后端已使用旧直用规则时，先保留受保护的独立维护门及其原始副本、已安装清单、部署 profile、设备 ACL、规则、账户与冷备。确认暂停且所有工作负载退出。旧配置的用户必须全部匹配。仅对逐节点确认的额外授权逐个传 `--adopt USER`，不改动其 QoS。预览仅核对配置，实际执行还需设备空闲。
+
+```sh
+./npu-job-site prepare-access --profile /root/site.json --rule /etc/udev/rules.d/99-zz-host.rules --keep-maintenance /root/gate.copy --dry-run
+```
+
+核对后将 `--dry-run` 换为 `--confirm TOKEN`，中断时使用同一组参数复核并续做。操作会将主机基线和 profile 的 `direct_owners` 清空，保留待确认的名单。随后执行 `./npu-job-site update-policy --keep-maintenance /root/gate.copy`。回退加 `--revert`，保持冷启动基线。需恢复直用时，在新版本上用 `admin access direct` 预览及确认时均加相同的 `--keep-maintenance`。原维护门仍由创建它的管理员核对和解除。任何一步都不得令旧调度器与直用权限同时生效。
 
 ## 看板首栏和详情
 

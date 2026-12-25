@@ -29,7 +29,11 @@ for ((i=0; i<NPU_TEST_DEVICES-1; i++)); do
     mknod -m 600 "/dev/davinci$i" c 245 "$i"
 done
 mknod -m 600 "/dev/davinci$((NPU_TEST_DEVICES-1))" c 1 7
-for dev in davinci_manager devmm_svm hisi_hdc; do mknod -m 600 "/dev/$dev" c 1 3; done
+minor=200
+for dev in davinci_manager devmm_svm hisi_hdc; do
+    mknod -m 600 "/dev/$dev" c 245 "$minor"
+    minor=$((minor+1))
+done
 printf '#!/bin/sh\ncat /run/test-driver-table\n' > /usr/local/bin/npu-smi
 chmod 755 /usr/local/bin/npu-smi
 for ((i=0; i<NPU_TEST_DEVICES; i++)); do printf '| %s ModelX | health | ok |\n| 0  %s | 0000:01:00.0 | 0 0 / 0 0 / 64000 |\n' "$i" "$i"; done > /run/test-driver-table
@@ -56,6 +60,10 @@ PY
 getfacl -p /dev/davinci[0-9]* /dev/{davinci_manager,devmm_svm,hisi_hdc} > /root/original.acl
 cd /release
 ./npu-job-site preflight --profile /root/profile.json
+if [[ ${NPU_TEST_MIGRATION:-0} == 1 ]]; then
+    bash -x /release/qualification/migrate-access.sh
+    exit 0
+fi
 if [[ ${NPU_TEST_UPGRADE:-0} == 1 ]]; then
     # Provision /previous from the separately verified 2.7.1 archive in this VM.
     (cd /previous && sha256sum --quiet -c SHA256SUMS && ./npu-job-site install --profile /root/profile.json)
@@ -93,6 +101,10 @@ python3 -B /release/qualification/sharing-check.py on
 npu-job admin sharing-check off
 python3 -B /release/qualification/sharing-check.py off
 npu-job admin resume
+if [[ ${NPU_TEST_ACCESS:-0} == 1 ]]; then
+    bash -x /release/qualification/access-modes.sh
+    if grep -qw cold /proc/cmdline; then exit 0; fi
+fi
 python3 -B /release/qualification/resource-placement.py
 python3 -B /release/qualification/interactive-limit.py
 python3 -B /release/qualification/primary-sessions.py

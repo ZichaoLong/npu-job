@@ -22,7 +22,7 @@ BACKEND_UNITS = ["slurmdbd.service", "npu-job-watchdog.service", "slurmctld.serv
 WEB_UNITS = ["npu-job-web.service","npu-job-hardware.timer"]
 CPU_FIELDS = ["CPUs","Boards","SocketsPerBoard","CoresPerSocket","ThreadsPerCore","RealMemory"]
 CLIENT = "product allocation guide arguments cli completion containers notice native_jobs devices unified policy settings status_data examples-checkpoint interactive_session".split()
-BACKEND = "admin reset common node reporting service telemetry".split()
+BACKEND = "access admin reset common node reporting service telemetry".split()
 COMMANDS = "sacct sacctmgr salloc sbatch scancel scontrol sinfo sprio squeue srun".split()
 
 def profile(data):

@@ -124,7 +124,7 @@ function render(data) {
     const q=data.queue,h=data.hardware,count=q.device_count,active=q.jobs.filter(j=>j.mask),holders=new Map();
     active.forEach(j=>ids(j.mask).forEach(i=>holders.set(i,j)));
     set('node',q.node ? '节点 · '+q.node : '');set('stamp','队列 '+asTime(q.at));
-    set('health',data.queue_stale?'快照已过期':q.frozen?'分配已暂停':'调度在线');
+    set('health',data.queue_stale?'快照已过期':q.access_mode==='direct'?'直用模式':q.access_mode==='blocked'?'设备权限待核验':q.frozen?'分配已暂停':'调度在线');
     byId('health').classList.toggle('warn',data.queue_stale||q.frozen);
     const starting=active.filter(j=>j.state==='starting'), reserved=starting.reduce((n,j)=>n+ids(j.mask).length,0);
     set('allocated',(holders.size-reserved)+' / '+count);set('capacity',(reserved?'启动预留 '+reserved+' · ':'')+(q.frozen?'暂停分配 · 未分配 ':'可调度 ')+Array.from({length:count},(_,i)=>i).filter(i=>!q.offline.includes(i)&&!holders.has(i)).length);

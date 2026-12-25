@@ -21,6 +21,7 @@ from service import authorized,cmd,entitled,rows,TERMINAL
 from policy import MAX_AGING,MAX_JOBS,MAX_RUNNING,ids
 import node
 import reporting
+import access
 from policy import QOS
 
 OWNERS=set(SITE["owners"])
@@ -178,6 +179,9 @@ def restore(folder):
     m=json.loads((folder/"manifest.json").read_text())
     if folder.stat().st_uid or folder.stat().st_mode & 0o077:
         raise ValueError("restore requires a root-owned private snapshot")
+    if (folder/"admission/access").read_text()!="scheduled\n" or (folder/"admission/maintenance").exists():
+        raise ValueError("restore requires a scheduled snapshot without a maintenance gate")
+    access.verify_acls(SITE, {})
     if m.get("epoch","initial") != current_epoch():
         raise ValueError("cold backup belongs to a different scheduler epoch")
     if not m.get("cold"):
@@ -348,7 +352,7 @@ def main():
         sys.exit("管理操作需要 root 权限")
     action=args.action
     with contextlib.ExitStack() as stack:
-        if action=="reset":
+        if action in ("reset", "access", "direct", "restore"):
             import reset
             install_lock=stack.enter_context((reset.REGISTRY/"lock").open("a"))
             fcntl.flock(install_lock,fcntl.LOCK_EX)
@@ -357,7 +361,20 @@ def main():
         config=json.loads(CONTROL.read_text()) if CONTROL.exists() else {}
         if (PRIVATE/"reset.json").exists() and action not in ("reset","report","accounts","status","preview","audit","recall"):
             raise ValueError("请先完成 npu-job admin reset")
-        if action=="reset":
+        if action in ("reset","restore","resume") and not access.scheduled():
+            raise ValueError("调度模式未就绪，请先核对 npu-job admin access")
+        if action=="resume":
+            if access.GATE.exists():
+                raise ValueError("维护门仍处于关闭状态")
+            access.verify_acls(SITE, {})
+            if access.read(access.STATE)["require_shared"] and access.sharing(SITE):
+                raise ValueError("设备共享状态未确认")
+        if action in ("access", "direct"):
+            result=access.execute(args)
+            if args.dry_run or not (getattr(args,"mode",None) or getattr(args,"operation",None)):
+                print(json.dumps(result,ensure_ascii=False,indent=2))
+                return
+        elif action=="reset":
             result=reset.execute(args,audit)
         elif action=="report":
             if args.hours<=0:
@@ -425,5 +442,5 @@ def main():
 
 if __name__=="__main__":
     try: main()
-    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as err:
+    except (OSError,KeyError,ValueError,RuntimeError,subprocess.SubprocessError) as err:
         sys.exit(str(err))

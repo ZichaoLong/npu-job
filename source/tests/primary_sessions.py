@@ -62,6 +62,7 @@ class Sessions(unittest.TestCase):
                     self.assertIn(f"--comment=as1:-:1,{hard},i",run.call_args.args[1])
                     self.assertEqual(exc.exception.code,0)
 
+    @patch.object(service.access, "scheduled", lambda: True)
     def test_dispatch_budget_and_pending_downgrade(self):
         for tier, hard, expected in ((1,-1,-1),(1,7200,7200),(2,-1,3600),(3,7200,3600),(3,1200,1200)):
             j=Job("5",51,1,1,5,mode="wait",interactive=True,hard=hard)
@@ -116,6 +117,7 @@ class Sessions(unittest.TestCase):
         root=Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as work:
             path=Path(work)
+            (path/"access").write_text("scheduled\n")
             (path/"user-51").write_text("1 0 1\n")
             (path/"user-52").write_text("3 0 1\n")
             script=(root/"job_submit.lua.in").read_text().replace("@CAPACITY@","16").replace("@CLUSTER@","test")

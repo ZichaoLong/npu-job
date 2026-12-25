@@ -170,6 +170,7 @@ class Release(unittest.TestCase):
         for attr in ("BASE","NODE"):
             stack.enter_context(patch.object(node,attr,self.root))
         stack.enter_context(patch.object(node,"current_epoch",return_value="initial"))
+        stack.enter_context(patch.object(node.access,"scheduled",return_value=True))
         stack.enter_context(patch.dict(node.SITE,devices=2,direct_owners=[]))
         self.record=dict(job=3,gen=0,mask=1,attempt=1,uid=51,sluid="first")
         node.write(self.root/"active/3-0",self.record)

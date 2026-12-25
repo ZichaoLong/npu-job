@@ -216,6 +216,7 @@ class ReviewCases(unittest.TestCase):
             self.assertFalse((root/"grants"/"2").exists())
             self.assertTrue((root/"grants"/"1").exists())
 
+    @patch.object(service.access, "scheduled", lambda: True)
     def test_each_notification_uses_own_issue_time_and_user_hard_limit(self):
         p = Policy(100)
         one = launch(p, req(p, 1, 1, 1, tier=3), 1)
@@ -247,6 +248,7 @@ class ReviewCases(unittest.TestCase):
         self.assertEqual((victim.state,victim.deadline,victim.budget()),("running",-1,600))
         self.assertEqual(victim.withdrawn_until,220)
 
+    @patch.object(service.access, "scheduled", lambda: True)
     def test_full_account_replacement_is_imported_without_stopping_other_users(self):
         p=Policy(100)
         for key in range(2,34):

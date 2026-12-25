@@ -40,6 +40,18 @@ def add(group, name, summary, *, detail=None, examples=()):
 
 def admin_commands(parser):
     group = parser.add_subparsers(dest="action", title="管理命令", metavar="COMMAND", required=True)
+    mode = add(group, "access", "查看运行模式，切换直用与调度，或收回中断事务的权限",
+               detail="切换前先暂停并排空作业。先用 --dry-run 核对名单和 UID，再用 --confirm TOKEN。切回调度后仍需 resume。")
+    mode.add_argument("mode", choices=("direct", "scheduled", "recover"), nargs="?")
+    mode.add_argument("--keep-maintenance", metavar="FILE", help="进入直用时核验并保留已有维护门")
+    mode.add_argument("--confirm", metavar="TOKEN")
+    mode.add_argument("--require-shared", action="store_true", help="要求所有 Device 确认驱动共享，持久生效")
+    direct = add(group, "direct", "列出直用授权、授予或收回个人直用权限，保留作业档位和提交开关")
+    direct.add_argument("operation", choices=("grant","revoke"), nargs="?")
+    direct.add_argument("user", metavar="USER", nargs="?")
+    for item in (mode, direct):
+        item.add_argument("--dry-run", action="store_true", help="仅预览，不改动权限")
+        item.add_argument("--json", action="store_true", help="以 JSON 输出（默认）")
     enroll = add(group, "enroll", "登记系统账户，或修改已登记账户的基础档位",
                  detail="新登记的账户默认关闭提交。重新登记会保留已有的开放状态和临时授权。\n\n" + TIERS,
                  examples=("npu-job admin enroll USER --tier 2", "npu-job admin open USER"))

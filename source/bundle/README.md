@@ -5,7 +5,7 @@
 ## 计算后端
 
 1. 在管理员保管的目录核对发行归档的 SHA-256。在解包目录运行 `sha256sum -c SHA256SUMS --quiet`。按 `manuals/host.md` 准备驱动、设备 ACL、MUNGE 和 MariaDB。
-2. 复制 `profiles/standalone.json` 为部署清单。填写 `hostname -s`、集群名、设备数、处理器拓扑和 RealMemory（MiB）。`owners` 列出长期获准使用 `primary-wait` 和 `primary-preempt` 的账户，`direct_owners` 是其中获准在作业外直用设备的账户，默认均为空。设备数需与驱动及设备文件一致。
+2. 复制 `profiles/standalone.json` 为部署清单。填写 `hostname -s`、集群名、设备数、处理器拓扑和 RealMemory（MiB）。`owners` 列出长期获准使用 `primary-wait` 和 `primary-preempt` 的账户，`direct_owners` 保持空数组。设备数需与驱动及设备文件一致。
 3. 选择 CPU 与主存模式。`host` 使用 system.slice。`shared` 把作业和开发会话放到预设的共享池中，需先配置开发组、cpuset 和内存上限。两种模式按同一套规则分配设备。
 4. 从解包目录执行下列命令。安装器检查前提、安装原生 RPM、登记账户和 QoS、写配置并启动服务。确认运行状态后，按账户开放提交。
 
@@ -47,4 +47,4 @@ ssh -N -L 127.0.0.1:8788:127.0.0.1:8788 <user>@<ip>
 
 只演练文件布局时，用 `./npu-job-site --root 临时目录 install --profile PROFILE`，再用同一 root 运行 verify、remove。真实服务与设备授权由 `qualification/live-role.sh` 和目标设备验收覆盖。
 
-安装后调整直用名单使用 `configure-direct`，操作、预览与中断恢复见 `manuals/admin.md`。部署清单和主机 udev 基线由管理员保留。
+安装后调整直用名单使用 `npu-job admin access` 和 `npu-job admin direct`，操作、预览与中断恢复见 `manuals/admin.md`。部署清单和主机 udev 基线由管理员保留。

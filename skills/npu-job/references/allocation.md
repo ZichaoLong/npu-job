@@ -4,7 +4,7 @@
 
 ## 作业外
 
-- `policy --json` 提供软件版本、策略版本、公开规则和本账户准入。`access.direct_device_access` 来自站点的直用配置。`frozen` 表示调度暂停，准入和能否立即开工分别判断。
+- `policy --json` 提供软件版本、策略版本、公开规则和本账户准入。`access.access_mode` 可为 `scheduled`、`direct` 或 `blocked`。`access.submission_enabled` 表示个人开关，`submission` 包含全站准入。`access.direct_device_access` 为本人直用授权，未知或旧版本缺字段时勿推断可用。`frozen` 表示调度暂停，准入和能否立即开工分别判断。
 - `submit --json -- COMMAND` 仅用于脚本。`id` 是提交号，`log` 是默认日志路径，自定义或无法确定时为空。提交结果不确定时先查队列，避免重复提交。`show JOBID --json` 支持单独的数组元素。未找到可见记录会失败。`status --json` 的硬件数据是采样值，不能据此取得用卡授权。
 
 ## 作业内
