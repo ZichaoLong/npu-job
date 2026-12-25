@@ -88,7 +88,7 @@ class Completion(unittest.TestCase):
                 self.assertFalse(self.complete("admin", "recall", ""))
 
     def test_typed_values_and_free_text(self):
-        with patch.dict(completion.SITE, devices=3):
+        with patch.dict(completion.SITE, devices=3), patch.object(os, "geteuid", return_value=0):
             for words, expected in (
                 (["help", "admin", "en"], ["enroll"]), (["admin", "enroll", "--tier", ""], ["1", "2", "3"]),
                 (["submit", "--qos", "p"], ["primary-preempt", "primary-wait", "priority"]),

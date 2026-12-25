@@ -5,7 +5,7 @@ description: Submit, inspect or connect to NPU jobs on an npu-job cluster. Use f
 
 # NPU 作业
 
-在目标集群的登录端执行命令。先核对 `npu-job --version` 和 `npu-job policy --json`。按 `access.submission`、`access.allowed_qos` 和当前规则决定下一步。未开放时说明所缺权限。查 `npu-job status --json` 时留意队列和硬件各自的采样时间。
+在目标集群的登录端执行命令。先核对 `npu-job --version` 和 `npu-job policy --json`。按 `access.submission`、`access.allowed_qos` 和当前规则决定下一步。若 `access.access_mode` 为 `direct`，暂停提交作业，先看本人直用权限。权限未知时向站点核实。查 `npu-job status --json` 时留意队列和硬件各自的采样时间。
 
 ## 选择运行方式
 

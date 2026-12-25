@@ -109,3 +109,41 @@ def show_runtime_ids(current, site):
         return
     for device in mapping:
         print("npu:{} → Device {}".format(device["logical_id"], device["host_id"]))
+
+
+def parse_uda(text, count):
+    """Recognize only ready, local, real UDA entities. Never infer sharing from idleness."""
+    result = {i: {"state": "unknown", "namespaces": None} for i in range(count)}
+    seen = set()
+    for block in re.split(r"(?m)(?=^[ \t]*udevid\s+\d+\b)", text):
+        header = re.match(r"[ \t]*udevid\s+(\d+)\b([^\n]*)", block)
+        if not header:
+            continue
+        i = int(header[1])
+        if i not in result:
+            continue
+        if i in seen:
+            result[i] = dict(state="unknown", namespaces=None)
+            continue
+        seen.add(i)
+        if not (re.search(r"\btype\(davinci entity near real\)", header[2])
+                and re.search(r"\bstatus\s+'ready(?:,\s*sia)?'", header[2])
+                and re.search(rf"\badded_udevid\s+{i}\b", header[2])):
+            continue
+        shared = re.findall(r"(?m)^[ \t]*shared dev used by ns id:[ \t]*([^\n]*)$", block)
+        exclusive = re.search(r"has used by container,\s*ns id\b", block)
+        if len(shared) == 1 and not exclusive:
+            ids = shared[0].split()
+            if all(v.isdecimal() and len(v) < 10 for v in ids):
+                result[i] = dict(state="shared", namespaces=sorted(set(map(int, ids))))
+        elif not shared and exclusive:
+            result[i]["state"] = "exclusive_in_use"
+    return result
+
+
+def uda_devices(count):
+    try:
+        with open("/proc/uda/udevice") as stream:
+            return parse_uda(stream.read(), count)
+    except (OSError, ValueError):
+        return {i: dict(state="unknown", namespaces=None) for i in range(count)}

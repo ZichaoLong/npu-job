@@ -15,6 +15,7 @@ import time
 from adapters.cann import parse_devices
 from settings import SITE, current_epoch
 from unified import membership, scope, task_job, tasks
+import access
 from common import BASE, POLICY_VERSION, publish
 
 NODE = BASE / "private/node"
@@ -99,6 +100,8 @@ def local_start(native, gen, uid, started, sluid):
             if (existing.get("native_start"),existing.get("sluid"))==(started,sluid):
                 return
             raise RuntimeError("unexpected duplicate generation")
+        if not access.scheduled():
+            raise RuntimeError("scheduled access disabled")
         item=json.loads((NODE/"plans"/key).read_text())
         check_epoch(item)
         if item.get("withdrawn") or item["uid"]!=uid or not 1<=item["mask"]< (1<<SITE["devices"]):
@@ -150,23 +153,7 @@ def driver_clear(item, parser):
     devices,rows=parser(raw)
     if set(devices)!=set(range(SITE["devices"])):
         raise ValueError("driver inventory incomplete")
-    owners={pwd.getpwnam(name).pw_uid for name in SITE["direct_owners"]}
-    for pid,device in rows:
-        if not (item["mask"] & (1<<device)):
-            continue
-        try:
-            stat=Path(f"/proc/{pid}/stat")
-            ident=stat.read_text().rsplit(")",1)[1].split()
-            uid=process_uids(pid)[1]
-            group=membership(pid)
-            # Direct-owner contexts can legitimately share the allocated hardware.
-            if (uid in owners and not group.startswith(scope(SITE) + "/") and not int(ident[6])&4
-                    and stat.read_text().rsplit(")",1)[1].split()[19]==ident[19]):
-                continue
-        except (FileNotFoundError, ProcessLookupError):
-            pass
-        return False
-    return True
+    return not any(item["mask"] & (1 << device) for pid,device in rows)
 
 
 def release_record(native,uid,gen,sluid,started,manual):

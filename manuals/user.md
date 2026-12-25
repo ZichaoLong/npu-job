@@ -40,7 +40,7 @@ npu-job submit -n 2 -- python ./train.py
 | `primary-wait` | 等待所需的整组卡空闲。 |
 | `primary-preempt` | 需要抢占时，先回收 standard 作业的卡，仍缺卡时再考虑 priority 作业。 |
 
-按账户授权选择，例如 `npu-job submit --qos priority -n 2 -- python ./train.py`。`primary-wait` 与 `primary-preempt` 同档，合称 `primary`。若前者仍未获得整组设备的预留，抢占收回的卡交给发起抢占的作业。作业外直用需另行授权，直用进程可能与调度作业共卡。
+按账户授权选择，例如 `npu-job submit --qos priority -n 2 -- python ./train.py`。`primary-wait` 与 `primary-preempt` 同档，合称 `primary`。若前者仍未获得整组设备的预留，抢占收回的卡交给发起抢占的作业。全站切到直用模式时，作业提交和分配暂停。可用 `npu-job policy --json` 查看本站模式和本人权限。
 
 ## 保障与排队
 

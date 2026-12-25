@@ -18,6 +18,7 @@ from policy import QOS, ALL, GUARANTEE, GRACE_SECONDS, MAX_JOBS, MAX_RUNNING, ST
 
 from native_jobs import TERMINAL, rows
 from settings import SITE, current_epoch
+import access
 from common import BASE, BIN, POLICY_VERSION, RUN, dispatch_lock, publish
 import node
 import reporting
@@ -116,7 +117,10 @@ class Service:
                     if (action, key) == ("access", "self"):
                         tier, elevated, opened = authorized(uid)
                         allowed = [q for q, (level, _) in QOS.items() if opened and entitled(tier, elevated, level)]
-                        connection.send(json.dumps(dict(submission="allowed" if opened else "denied",
+                        enabled = access.scheduled() and not access.GATE.exists()
+                        connection.send(json.dumps(dict(submission="allowed" if opened and enabled else "denied",
+                                                        submission_enabled=bool(opened), access_mode=access.marker(),
+                                                        direct_device_access=access.own_access(uid),
                                                         default_qos="standard", allowed_qos=allowed)).encode())
                         continue
                     if action.startswith("pressure/") and uid == 0:
@@ -218,7 +222,7 @@ class Service:
 
     def start(self,j,mask,loan):
         with dispatch_lock():
-            if self.downgrade(j) or (not loan and self.p.round_blocker(j)):
+            if not access.scheduled() or self.downgrade(j) or (not loan and self.p.round_blocker(j)):
                 j.pending_deferrals = []
                 return
             self.dispatch(j,mask,loan)
@@ -276,7 +280,7 @@ class Service:
 
     def notice(self,req,victims,mask):
         with dispatch_lock():
-            if self.downgrade(req) or not req.eligible or req.reason == "cancel" or self.p.round_blocker(req):
+            if not access.scheduled() or self.downgrade(req) or not req.eligible or req.reason == "cancel" or self.p.round_blocker(req):
                 self.save()
                 return
             holders = [j for j in self.p.running() if j is not req]
@@ -648,7 +652,7 @@ class Service:
                 budget=None if math.isinf(j.budget()) else j.budget(),
                 deadline=j.deadline,award=j.award,restarts=j.restarts,entered=j.entered))
         publish(RUN/"queue.json",json.dumps(dict(at=p.now,epoch=self.epoch,frozen=p.frozen,offline=ids(p.offline),
-                cluster=SITE["cluster"],node=SITE["node"],device_count=SITE["devices"],version=POLICY_VERSION,rules=public_rules(),pause_reason=self.block_reason if p.frozen else "",jobs=items),ensure_ascii=False))
+                access_mode=access.marker(),cluster=SITE["cluster"],node=SITE["node"],device_count=SITE["devices"],version=POLICY_VERSION,rules=public_rules(),pause_reason=self.block_reason if p.frozen else "",jobs=items),ensure_ascii=False))
 
     def tick(self):
         p=self.p
@@ -674,7 +678,10 @@ class Service:
         ctl=BASE/"private"/"control.json"
         config=json.loads(ctl.read_text()) if ctl.exists() else {}
         p.offline=int(config.get("offline",0))
-        p.frozen=bool(config.get("frozen",False)) or not self.node_ready
+        enabled = access.scheduled()
+        p.frozen=not enabled or bool(config.get("frozen",False)) or not self.node_ready
+        if not enabled:
+            self.block_reason = "本站处于直用模式" if access.marker()=="direct" else "设备使用模式待核验"
         times=[]
         for key in p.jobs.keys() | raw.keys():
             j,d=p.jobs.get(key),raw.get(key,{})

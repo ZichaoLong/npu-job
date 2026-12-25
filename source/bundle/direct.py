@@ -199,3 +199,92 @@ def configure(manager, manifest, args, atomic, signature, read):
             apply(True)
             raise
     return result
+
+
+def prepare(manager, m, args, atomic, signature, read):
+    """Retire the exact legacy baseline, never make the extra ACLs permanent udev grants."""
+    import fcntl
+    import access as modes
+    from common import publish
+    from product import VERSION
+    need = modes.need
+    need(manager.live and m and m["version"] == "2.7.1" and m["profile"]["role"] == "standalone",
+         "prepare-access requires a live standalone 2.7.1 receipt")
+    need(m["phase"] in ("installed", "preparing-access"), "another installer operation is active")
+    with (modes.PRIVATE/"admin.lock").open("a") as admin_lock:
+        fcntl.flock(admin_lock, fcntl.LOCK_EX)
+        with modes.locked():
+            gate = modes.match_gate(args.keep_maintenance)
+            modes.drained()
+            site = profile(m["profile"])
+            old = site["direct_owners"]
+            explicit = args.adopt
+            users = old + explicit
+            need(users and len(users) == len(set(users)), "specify each additional grant exactly once")
+            roster = {n:modes.identity(n) for n in users}
+            modes.identities(roster)
+            need(re.fullmatch(r"/etc/udev/rules.d/[a-zA-Z0-9._-]+[.]rules", str(args.rule))
+                 and args.rule.name < "99-zzz-npu-job-device.rules", "invalid host rule")
+            files = [args.inventory_file, args.rule, Path(SITE)]
+            need(len(set(files)) == 3, "use distinct paths")
+            for path in files:
+                modes.protected(path)
+            candidate = copy.deepcopy(m["profile"])
+            candidate["site"]["direct_owners"] = []
+            def encode(v):
+                return (json.dumps(v, ensure_ascii=False, indent=2) + "\n").encode()
+            target = [encode(candidate), rule(profile(candidate)), encode(candidate["site"])]
+            if m["phase"] == "installed":
+                need(not modes.STATE.exists() and not modes.MARK.exists(), "access state already exists")
+                manager.file_check(m)
+                need(read(files[0]) == m["profile"] and files[1].read_bytes() == rule(site)
+                     and read(files[2]) == m["profile"]["site"], "legacy profile/rule drift")
+                for key in ("acls", "installed_acls"):
+                    before = m["backend"][key]
+                    need(set(before) == set(device_paths(site)), "device inventory changed")
+                    for path, text in before.items():
+                        check_acl(text, access(old, key == "installed_acls"), path)
+                modes.verify_acls(site, roster)
+                plan = dict(files={str(p):signature(p) for p in files}, gate=gate, roster=roster,
+                            require_shared=args.require_shared, version=VERSION)
+            else:
+                plan = m["preparing"]
+                need(plan["roster"] == roster and plan["gate"] == gate and plan["version"] == VERSION
+                     and plan["require_shared"] == args.require_shared, "repeat original prepare-access arguments")
+            token = modes.fingerprint(plan)
+            for path, new in zip(files, target):
+                prior = plan["files"][str(path)]
+                sig = signature(path)
+                need(sig == prior or (path.read_bytes() == new and all(
+                    sig[k] == prior[k] for k in ("uid","gid","mode"))), f"independent change: {path}")
+            result = dict(preview=args.dry_run, confirm=token, roster=roster, applied={}, frozen=True)
+            if args.dry_run:
+                return result
+            need(token == args.confirm, "preview using --dry-run, then --confirm TOKEN")
+            modes.idle(site)
+            m.update(phase="preparing-access", preparing=plan)
+            manager.save(m)
+            publish(modes.MARK, "blocked\n")
+            for path, new in zip(files, target):
+                sig = plan["files"][str(path)]
+                if path.read_bytes() != new:
+                    need(signature(path) == sig, f"independent change: {path}")
+                    atomic(path, new, sig["mode"], sig["uid"], sig["gid"])
+            backend.run("udevadm", "control", "--reload-rules")
+            backend.run("udevadm", "settle", "--timeout=15")
+            modes.replace_acls(site, [set(roster.values()), set()], {})
+            modes.recheck(site, None)
+            modes.identities(roster)
+            modes.drained()
+            modes.verify_acls(site, {})
+            need(modes.match_gate(args.keep_maintenance) == gate, "gate changed")
+            modes.store(dict(schema=1, mode="scheduled", roster=roster, applied={}, boot=None,
+                             require_shared=args.require_shared))
+            publish(modes.MARK, "scheduled\n")
+            m["files"][SITE] = signature(Path(SITE))
+            m["backend"]["acls"] = {p:access([], False) for p in device_paths(site)}
+            m["backend"]["installed_acls"] = {p:backend.acl(p) for p in device_paths(site)}
+            m.update(profile=candidate, phase="installed", access_migration=m.pop("preparing"))
+            manager.file_check(m)
+            manager.save(m)
+            return result

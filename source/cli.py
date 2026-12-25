@@ -261,8 +261,8 @@ def main():
                     access.update(answer)
         except (OSError, ValueError):
             pass
-        access["direct_device_access"] = ("allowed" if pwd.getpwuid(os.getuid()).pw_name
-                                           in SITE["direct_owners"] else "denied")
+        access.setdefault("direct_device_access", "unknown")
+        access.setdefault("access_mode", view.get("access_mode", "unknown"))
         print(json.dumps(dict(schema=1, software_version=VERSION, policy_version=view["version"],
                               access=access, rules=view["rules"], at=view["at"], frozen=view["frozen"],
                               stale=not 0 <= time.time()-view["at"] <= 8)))
@@ -272,6 +272,8 @@ def main():
         print(qos_help())
         view=snapshot()
         rules={**public_rules(),**view.get("rules",{})}
+        if view.get("access_mode") in ("direct","blocked"):
+            print("当前为直用模式，暂停作业提交" if view["access_mode"]=="direct" else "设备权限待核验，暂停作业提交")
         print("当前策略 / policy version",view["version"])
         table=[]
         for seconds,group in itertools.groupby(enumerate(rules["guarantees"],1),key=lambda x:x[1]):

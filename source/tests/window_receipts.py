@@ -108,6 +108,7 @@ class ReceiptCases(unittest.TestCase):
             (self.root/sub).mkdir()
         for mod,attr in ((node,"NODE"),(node,"BASE"),(service,"BASE"),(admin,"RUN")):
             self.stack.enter_context(patch.object(mod,attr,self.root))
+        self.stack.enter_context(patch.object(service.access,"scheduled",return_value=True))
         self.stack.enter_context(patch.object(service,"dispatch_lock"))
         self.auth=self.stack.enter_context(patch.object(service,"authorized",return_value=(2,False,True)))
         self.s=service.Service.__new__(service.Service)

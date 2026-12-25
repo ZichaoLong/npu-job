@@ -41,6 +41,9 @@ local function read_gres(s)
 end
 
 function slurm_job_submit(d, partitions, submit_uid)
+    if line(base.."access") ~= "scheduled" then
+        return reject("本站当前未启用作业调度 / scheduled access disabled")
+    end
     local gate = line(base.."maintenance")
     if gate and gate ~= "reset trial" then return reject("维护期间暂停提交 / maintenance") end
     local uid=d.user_id

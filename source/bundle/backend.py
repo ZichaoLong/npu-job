@@ -89,6 +89,8 @@ def check_resource_pool(site):
         raise ValueError("configure the shared development memory limit first")
 
 def preflight(site, fresh, rpm):
+    if site["direct_owners"]:
+        raise ValueError("use an empty direct_owners baseline and npu-job admin direct")
     os_release=Path("/etc/os-release").read_text()
     if platform.machine()!="aarch64" or not re.search(r'^ID="?hce"?$',os_release,re.M) or not re.search(r'^VERSION_ID="?2\.0"?$',os_release,re.M):
         raise ValueError("this native build requires Huawei Cloud EulerOS 2.0 aarch64")
@@ -165,6 +167,8 @@ def db_pattern(db):
     return db.replace("_","\\_")
 
 def start(site,info):
+    import access
+    access.initialize()
     for path in info["acls"]: run("setfacl","-m","g:npu-job-device:rw-",path)
     run("udevadm","control","--reload")
     run("systemctl","daemon-reload")
