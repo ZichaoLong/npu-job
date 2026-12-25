@@ -270,7 +270,7 @@ def execute(args):
          "complete installation and migrate legacy direct owners first")
     keep = getattr(args, "keep_maintenance", None)
     if keep:
-        need(args.mode == "direct", "a preserved maintenance gate only permits entry into direct mode")
+        need(args.mode in ("direct","recover"), "maintenance gate only permits direct entry or recovery")
         args.gate_id = match_gate(Path(keep))
     else:
         need(not GATE.exists(), "separate maintenance gate is active")
@@ -345,11 +345,10 @@ def change(s, args):
         need(not sharing(SITE), "driver sharing is not confirmed for every Device")
     withdrawn = {n:u for n,u in old.items() if target.get(n) != u}
     all_idle = switch and (mode != s["mode"] or recover)
-    if not recover:
-        if all_idle:
-            idle(SITE)
-        elif withdrawn:
-            idle(SITE, withdrawn)
+    if all_idle:
+        idle(SITE)
+    elif withdrawn:
+        idle(SITE, withdrawn)
     gate_id = getattr(args, "gate_id", None)
     token = fingerprint([s, new, actual, boot, gate_id])
     result = dict(before=s, after=new, preview=args.dry_run, confirm=token,
@@ -361,12 +360,14 @@ def change(s, args):
     if dormant:
         store(new)
         return result
-    store(dict(s, pending=new))
+    # Preserve the interrupted ACL set until recovery is completely committed.
+    if not (recover and pending):
+        store(dict(s, pending=new))
     publish(MARK, "blocked\n")
     # Failure at any point leaves admission closed. Recovery only removes known grants.
     drained()
     replace_acls(SITE, allowed, target)
-    if all_idle or withdrawn:
+    if (all_idle and not target) or withdrawn:
         recheck(SITE, None if all_idle else withdrawn)
     if not recover:
         identities(roster)
