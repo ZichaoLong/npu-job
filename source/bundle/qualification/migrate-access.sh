@@ -48,10 +48,19 @@ for flag in '' '--revert' ''; do
     if [[ -n $flag ]]; then /previous/npu-job-site verify; else ./npu-job-site verify; fi
 done
 npu-job admin access | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["healthy"] and not d["applied"] and sorted(d["roster"])==["guestuser","labuser"],d'
+# Only the explicit operation below may reactivate a migrated roster.
+keep=(--keep-maintenance /root/maintenance)
+token=$(npu-job admin access direct "${keep[@]}" --dry-run | python3 -c 'import json,sys; print(json.load(sys.stdin)["confirm"])')
+npu-job admin access direct "${keep[@]}" --confirm "$token"
+npu-job admin access | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["healthy"] and d["maintenance"] and sorted(d["applied"])==["guestuser","labuser"],d'
 # Explicitly retire only this lab's gate, after checking preservation through rollback.
 cmp /root/maintenance "$gate"
 rm "$gate"
+if npu-job admin resume; then exit 1; fi
+token=$(npu-job admin access scheduled --dry-run | python3 -c 'import json,sys; print(json.load(sys.stdin)["confirm"])')
+npu-job admin access scheduled --confirm "$token"
 npu-job admin direct revoke labuser
 npu-job admin direct revoke guestuser
+npu-job admin accounts | diff /run/role-test/accounts-before -
 npu-job admin resume
 echo ACCESS_UPGRADE_REVERT_RESULT=0
