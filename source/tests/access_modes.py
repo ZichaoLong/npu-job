@@ -139,6 +139,10 @@ class Modes(unittest.TestCase):
         self.assertFalse(a.scheduled())
         with self.assertRaisesRegex(ValueError,"recover"):
             self.switch("scheduled")
+        # A second interruption must not forget a partially added UID.
+        with self.assertRaises(OSError):
+            self.switch("recover")
+        self.assertIn("beta", self.state["pending"]["applied"])
         self.replace.side_effect = apply
         self.switch("recover")
         self.assertFalse(any(self.acls.values()))
