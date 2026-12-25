@@ -27,6 +27,12 @@ chmod 640 "$gate"
 install -m 600 "$gate" /root/maintenance
 setfacl -m u:guestuser:rw- /dev/davinci* /dev/devmm_svm /dev/hisi_hdc
 sleep 3
+/usr/bin/python3 -EsB /release/source/admin.py backup --cold --keep-maintenance /root/maintenance /root/before
+cmp /root/maintenance "$gate"
+test -s /root/before/accounting.sql
+test -s /root/before/jobs.sqlite
+test ! -e /root/before/admission/maintenance
+sleep 3
 args=(prepare-access --profile /root/profile.json --rule "$rule" --keep-maintenance /root/maintenance)
 if ./npu-job-site "${args[@]}" --dry-run; then exit 1; fi
 args+=(--adopt guestuser)

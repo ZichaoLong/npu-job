@@ -90,6 +90,7 @@ def admin_commands(parser):
     add(group, "recall", "召回一个运行中的作业，按规则交还设备").add_argument("job", metavar="JOBID", help=JOBID)
     backup = add(group, "backup", "备份调度状态和账本")
     backup.add_argument("folder", metavar="DIR", help="要创建的备份目录")
+    backup.add_argument("--keep-maintenance", metavar="FILE", help="冷备时核验并保留已有维护门")
     backup.add_argument("--cold", action="store_true", help="队列排空并暂停调度后，制作可用于完整恢复的冷备份")
     add(group, "restore", "从冷备份离线恢复已排空的站点").add_argument(
         "folder", metavar="DIR", help="root 所有的私有冷备份目录")
