@@ -1,5 +1,7 @@
 # NPU Job
 
+本页对应 main 的 2.8.0 候选。生产部署请从 [正式发行](https://github.com/ZichaoLong/npu-job/releases/latest) 选取版本并使用对应手册。2.7.1 缺少新版直用切换、primary 不限时交互和异机恢复。开发与实机验收分开进行。
+
 使用 `npu-job help skill` 查看随包 [AI Skill](skills/npu-job/SKILL.md) 和注册方法。宿主作业内用 `npu-job allocation --json` 读取本轮授权。
 
 NPU Job 为多人共用的加速器服务器安排交互调试和可接续的脚本作业。空闲时可以借用整池设备，忙时按作业的 QoS、剩余保障、等待时间和实际用量分配。每个账户的 `standard` 和 `priority` 作业合计最多有一份享受正式保障，同档交互作业可以在规定的让位次数内先启动。用户用 `npu-job` 提交和查看作业，网页显示同一份队列、设备分配和保障余额。

@@ -25,7 +25,10 @@ try:
         raise AssertionError(("held array import", jobs))
     run("npu-job", "admin", "resume")
     peak = 0
-    for _ in range(210):
+    # Three serial prologs and epilogs can take over 42 seconds under TCG.
+    # Bound total wait, keep sampling concurrency and require all output files.
+    deadline=time.monotonic()+120
+    while time.monotonic()<deadline:
         jobs = json.loads(snapshot.read_text())["jobs"]
         active = sum(j["state"] in ("starting", "running", "saving", "ending") for j in jobs)
         peak = max(peak, active)

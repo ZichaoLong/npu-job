@@ -185,7 +185,7 @@ def backup(folder):
         raise
 
 
-def restore(folder):
+def restore(folder, replacement=None, apply=False, target_epoch=None):
     folder=Path(folder).resolve(strict=True)
     m=json.loads((folder/"manifest.json").read_text())
     if folder.stat().st_uid or folder.stat().st_mode & 0o077:
@@ -193,7 +193,7 @@ def restore(folder):
     if (folder/"admission/access").read_text()!="scheduled\n" or (folder/"admission/maintenance").exists():
         raise ValueError("restore requires a scheduled snapshot without a maintenance gate")
     access.verify_acls(SITE, {})
-    if m.get("epoch","initial") != current_epoch():
+    if not replacement and m.get("epoch","initial") != current_epoch():
         raise ValueError("cold backup belongs to a different scheduler epoch")
     if not m.get("cold"):
         raise ValueError("full restore requires a cold snapshot of the controller spool")
@@ -213,8 +213,25 @@ def restore(folder):
     for unit in ("npu-job-scheduler","slurmd","slurmctld","slurmdbd","npu-job-watchdog"):
         if Path("/run/systemd/system").is_dir() and subprocess.run(["systemctl","is-active","--quiet",unit]).returncode==0:
             raise ValueError("stop "+unit+" before offline restore")
+    if replacement:
+        import recovery
+        plan = recovery.prepare(folder,replacement,cmd("scontrol","--version").strip())
+        if not apply:
+            return dict(replace=False,verified=True,epoch=plan['epoch'],target_epoch=plan["target_epoch"],
+                        requires="--source-offline --target-epoch TARGET --apply")
+        if target_epoch != plan["target_epoch"]:
+            raise ValueError("specify the exact --target-epoch reported by preview")
+        recovery.begin(replacement)
     # Configuration and controller spool may contain Slurm-owned files.
     for name,dst in (("admission",BASE/"admission"),("slurm-conf",Path("/etc/slurm")),("node",PRIVATE/"node"),("slurm-ctld",Path("/var/lib/slurm/ctld"))):
+        if replacement and name in ("slurm-conf","node"):
+            # Keep verified target config and fresh node state, never replay old grants.
+            continue
+        if replacement and name=="admission":
+            # Keep the new gate in place, even on a failed or interrupted copy.
+            for f in (folder/name).glob("user-*"):
+                publish(dst/f.name,f.read_text())
+            continue
         saved=dst.with_name(dst.name+".before-restore-"+str(time.time_ns()))
         os.rename(dst,saved)
         subprocess.run(["cp","-a",str(folder/name),str(dst)],check=True)
@@ -239,6 +256,9 @@ def restore(folder):
     for path in (BASE/"admission").glob("user-*"):
         if path.read_text().split()[2]=="1":
             publish(OPEN/("open-"+path.name[5:]),"1\n")
+    if replacement:
+        recovery.finish(plan)
+        return dict(restored=str(folder),epoch=plan["epoch"],frozen=True,maintenance=str(access.GATE))
     return dict(restored=str(folder),frozen=True)
 
 
@@ -370,6 +390,8 @@ def main():
         lock=stack.enter_context((PRIVATE/"admin.lock").open("a"))
         fcntl.flock(lock,fcntl.LOCK_EX)
         config=json.loads(CONTROL.read_text()) if CONTROL.exists() else {}
+        if (PRIVATE/"replacement.pending").exists() and action not in ("status","audit","report","accounts"):
+            raise ValueError("offline replacement incomplete, keep services stopped and rebuild empty target")
         if (PRIVATE/"reset.json").exists() and action not in ("reset","report","accounts","status","preview","audit","recall"):
             raise ValueError("请先完成 npu-job admin reset")
         if action in ("reset","restore","resume") and not access.scheduled():
@@ -422,11 +444,25 @@ def main():
                 uid=pwd.getpwnam(args.user).pw_uid
                 result={"account":authorized(uid),"jobs":[j for j in result["jobs"] if j["uid"]==uid]}
         elif action=="backup":
+            if args.portable and (not args.cold or not access.scheduled()):
+                raise ValueError("--portable requires --cold in scheduled mode")
             if args.keep_maintenance and not args.cold:
                 raise ValueError("--keep-maintenance requires --cold")
             result=cold_backup(args.folder,args.keep_maintenance) if args.cold else backup(args.folder)
+            if args.portable:
+                import recovery
+                result["replacement_sha256"]=recovery.record(Path(args.folder).resolve(strict=True))
         elif action=="restore":
-            result=restore(args.folder)
+            if args.replacement is not None and not re.fullmatch("[a-f0-9]{64}",args.replacement):
+                raise ValueError("invalid replacement SHA256")
+            if (args.source_offline or args.target_epoch is not None or args.apply) and not args.replacement:
+                raise ValueError("specify --replacement SHA256 for a new host")
+            if args.apply and not args.source_offline:
+                raise ValueError("isolate the old controller and confirm --source-offline")
+            result=restore(args.folder,args.replacement,args.apply,args.target_epoch)
+            if args.replacement and not args.apply:
+                print(json.dumps(result,ensure_ascii=False,indent=2))
+                return
         elif action in ("pause","resume","drain","undrain"):
             if action in ("pause","resume"):
                 config["frozen"]=action=="pause"

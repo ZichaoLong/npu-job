@@ -1,5 +1,7 @@
 # 开发、发布和核对部署
 
+先查[关键接口与故障边界](manuals/decisions.md)。main 是唯一开发线。候选、已发布、已部署和实机通过分别记录。只在产品与现场验收通过后发布正式标签。
+
 修改策略时先在设计第一层写清要改善的偏好或公平性，再核对第二层的规则、代码与可重复用例。发布版本位于 `source/product.py`，队列返回的策略版本位于 `source/common.py`。每次部署单独登记源码提交、产品标签、发行包 SHA-256、profile 和已执行的验收。
 
 | 改动范围 | 实现 | 核对入口 |
@@ -57,3 +59,10 @@ NPU_TEST_RESOURCES=shared bash /release/qualification/live-role.sh
 作业停止原因和后续操作维护在 `source/guide.py` 的 `OUTCOMES`，同步核对调度器的终态处理与 CLI，再生成网页和 Markdown。检查手册折叠内容、锚点、打印及长命令换行。站点身份、额度与路径由部署方维护。
 
 发行前用 `python3 -B source/bundle/qualification/direct-access.py NEW_RELEASE OLD_RELEASE` 检查两种角色的新装、升级、回退和移除。传入解包目录。单机角色还会在隔离目录测试直用名单、配置漂移、写入故障与进程中断。现场仍须验证设备和主机规则。
+
+## 跨版本与替换机验收
+
+- 在客户机从两个经核验的归档解包得到 NEXT 和 PREV。执行 `python3 -B "$NEXT/qualification/direct-access.py" "$NEXT" "$PREV"` 及 `python3 -B tools/check-tty.py`。核实权限切换、打断、升级、撤销、PTY 断开和停止信号。
+- 在客户机运行 `python3 -B tools/test-portal.py` 提供临时合成数据，浏览器打开 http://127.0.0.1:18736 。按需用 Playwright 调用 tools/check-web-access.js、check-web-primary.js、check-web-resources.js、check-web-typography.js。检查标识与状态、时限、详情、错误恢复和窄屏。测试结束终止本次启动的测试服务器。
+- 在独立的一次性 HCE 客机中，按前文运行 live-role.sh，每次重建干净客机。指定 `NPU_TEST_UPGRADE=1` 或 `NPU_TEST_MIGRATION=1` 时将上一可信归档解包到 /previous。分别覆盖策略回退、额外授权和独立维护门。用 `NPU_TEST_REPLACEMENT=1` 验证合成作业、关闭旧控制器、空白重装、错误批次拒绝、恢复预览和计费回读。客机里不使用真实凭据、作业、设备和生产快照。
+- 系统级模拟只能证明受测软件路径。开放前还需要[实机验收](manuals/verification.md)。设备异常和操作中断时保留维护门与恢复依据，确认归属再重试。

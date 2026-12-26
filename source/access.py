@@ -67,7 +67,7 @@ def marker():
 
 def scheduled():
     # Also checked inside the dispatch and node locks. Lua checks the same marker.
-    if marker() != "scheduled":
+    if marker() != "scheduled" or (PRIVATE/"replacement.pending").exists():
         return False
     try:
         s = read(STATE)

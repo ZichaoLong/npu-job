@@ -101,6 +101,13 @@ python3 -B /release/qualification/sharing-check.py on
 npu-job admin sharing-check off
 python3 -B /release/qualification/sharing-check.py off
 npu-job admin resume
+if [[ ${NPU_TEST_REPLACEMENT:-0} == 1 ]]; then
+    useradd -m npulabpeer
+    npu-job admin enroll npulabpeer --tier 3
+    python3 -B /release/qualification/native-array.py
+    bash -x /release/qualification/replacement.sh
+    exit 0
+fi
 if [[ ${NPU_TEST_ACCESS:-0} == 1 ]]; then
     bash -x /release/qualification/access-modes.sh
     if grep -qw cold /proc/cmdline; then exit 0; fi
