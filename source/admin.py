@@ -121,7 +121,7 @@ def native_controller_active():
     return False
 
 
-def cold_backup(folder, keep=None):
+def cold_backup(folder, keep=None, portable=False):
     gate=BASE/"admission/maintenance"
     text="closed for cold snapshot\n"
     if keep:
@@ -129,37 +129,45 @@ def cold_backup(folder, keep=None):
         access.drained()
     else:
         if gate.exists(): raise ValueError("maintenance is already in progress")
-        publish(gate,text)
+        import recovery
+        recovery.install_gate(text)
+        our_gate=gate.stat()
     resume=False
     try:
         # All new RPCs now see the gate. A cold backup does not cancel jobs.
-        if cmd("squeue","-h","-o","%i").strip() or list((PRIVATE/"node/active").glob("[0-9]*")):
+        if cmd("squeue","-a","-h","-o","%i").strip() or list((PRIVATE/"node/active").glob("[0-9]*")):
             raise ValueError("drain all pending and running jobs before a cold snapshot")
         view=json.loads((RUN/"queue.json").read_text())
-        if view["jobs"] or not view["frozen"]:
+        if (view["jobs"] or not view["frozen"] or not 0 <= time.time()-view["at"] <= 8
+                or view.get("epoch") != current_epoch() or any((BASE/"grants").glob("[0-9]*"))
+                or any((BASE/"admission/tickets").iterdir())):
             raise ValueError("pause the drained scheduler before a cold snapshot")
+        if not re.search(r"DBD Agent queue size:\s+0\b",cmd("sdiag")):
+            raise ValueError("pending accounting messages")
         if native_controller_active():
             subprocess.run(["systemctl","stop","slurmctld"],check=True)
             resume=True
         if native_controller_active():
             raise ValueError("controller state did not reach cold storage")
-        return backup(folder)
+        import reset
+        reset.schema(reset.DB)
+        return backup(folder, cold=True, portable=portable)
     finally:
         if resume:
             subprocess.run(["systemctl","start","slurmctld"],check=True)
         if keep:
             if access.match_gate(Path(keep))!=gate_id:
                 raise ValueError("maintenance gate changed during cold backup")
-        elif gate.read_text()==text:
+        elif gate.read_text()==text and os.path.samestat(our_gate,gate.stat()):
             gate.unlink()
         else:
             raise ValueError("unexpected maintenance gate after cold backup")
 
-def backup(folder):
+def backup(folder, cold=False, portable=False):
     folder=Path(folder).absolute()
     folder.mkdir(mode=0o700)
     try:
-        with contextlib.closing(sqlite3.connect(PRIVATE/"jobs.sqlite")) as db, contextlib.closing(sqlite3.connect(folder/"jobs.sqlite")) as copy:
+        with contextlib.closing(sqlite3.connect((PRIVATE/"jobs.sqlite").as_uri()+"?mode=ro",uri=True)) as db, contextlib.closing(sqlite3.connect(folder/"jobs.sqlite")) as copy:
             db.backup(copy)
         with (folder/"accounting.sql").open("xb") as out:
             subprocess.run(["/usr/bin/mariadb-dump","--single-transaction","--databases",SITE["cluster"]+"_slurm_acct"],stdout=out,check=True)
@@ -175,21 +183,38 @@ def backup(folder):
         if CONTROL.exists():
             shutil.copy2(CONTROL,folder/"control.json")
         view=json.loads((RUN/"queue.json").read_text()) if (RUN/"queue.json").exists() else {}
-        metadata=dict(at=time.time(),epoch=current_epoch(),cold=not native_controller_active(),jobs=[j["key"] for j in view.get("jobs",[])],
+        metadata=dict(at=time.time(),epoch=current_epoch(),cold=cold,portable=portable,jobs=[j["key"] for j in view.get("jobs",[])],
                       active=[f.name for f in (PRIVATE/"node/active").glob("[0-9]*")],
                       version=cmd("scontrol","--version").strip())
+        if cold:
+            import reset, recovery
+            metadata["accounting"]=reset.accounting_count()
+            metadata["job_tables"]=recovery.native_history()
+            if native_controller_active() or metadata["jobs"] or metadata["active"]:
+                raise ValueError("cold backup lost quiescence")
         publish(folder/"manifest.json",json.dumps(metadata),0o600)
+        # A migration copy made by the new binary for the old backend has no access state.
+        if cold and access.scheduled():
+            import recovery
+            seal=recovery.record(folder)
+            metadata["snapshot_sha256"]=seal
+            if portable:
+                metadata["replacement_sha256"]=seal
+        elif portable:
+            raise ValueError("access mode changed")
         return metadata
     except BaseException:
         print("Incomplete snapshot:",folder,file=sys.stderr)
         raise
 
 
-def restore(folder, replacement=None, apply=False, target_epoch=None):
+def restore(folder, replacement=None, apply=False, target_epoch=None, snapshot=None):
     folder=Path(folder).resolve(strict=True)
-    m=json.loads((folder/"manifest.json").read_text())
     if folder.stat().st_uid or folder.stat().st_mode & 0o077:
         raise ValueError("restore requires a root-owned private snapshot")
+    m=json.loads((folder/"manifest.json").read_text())
+    if os.path.lexists(access.GATE):
+        raise ValueError("independent maintenance gate present, leave it in place")
     if (folder/"admission/access").read_text()!="scheduled\n" or (folder/"admission/maintenance").exists():
         raise ValueError("restore requires a scheduled snapshot without a maintenance gate")
     access.verify_acls(SITE, {})
@@ -222,12 +247,23 @@ def restore(folder, replacement=None, apply=False, target_epoch=None):
         if target_epoch != plan["target_epoch"]:
             raise ValueError("specify the exact --target-epoch reported by preview")
         recovery.begin(replacement)
+    else:
+        import recovery
+        plan=recovery.same_epoch(folder,snapshot,cmd("scontrol","--version").strip())
+        if not apply:
+            return dict(replace=False,verified=True,target_epoch=plan["epoch"],snapshot=plan["snapshot"],
+                        requires="--snapshot SHA256 --target-epoch EPOCH --apply")
+        if not snapshot or target_epoch != plan["epoch"]:
+            raise ValueError("confirm --snapshot and --target-epoch from preview")
+        recovery.begin(snapshot)
     # Configuration and controller spool may contain Slurm-owned files.
     for name,dst in (("admission",BASE/"admission"),("slurm-conf",Path("/etc/slurm")),("node",PRIVATE/"node"),("slurm-ctld",Path("/var/lib/slurm/ctld"))):
-        if replacement and name in ("slurm-conf","node"):
+        if name in ("slurm-conf","node"):
             # Keep verified target config and fresh node state, never replay old grants.
             continue
-        if replacement and name=="admission":
+        if name=="admission":
+            if not replacement:
+                continue
             # Keep the new gate in place, even on a failed or interrupted copy.
             for f in (folder/name).glob("user-*"):
                 publish(dst/f.name,f.read_text())
@@ -235,19 +271,15 @@ def restore(folder, replacement=None, apply=False, target_epoch=None):
         saved=dst.with_name(dst.name+".before-restore-"+str(time.time_ns()))
         os.rename(dst,saved)
         subprocess.run(["cp","-a",str(folder/name),str(dst)],check=True)
-        if name=="admission":
-            t=dst/"tickets"
-            t.mkdir(mode=0o770)
-            shutil.chown(t,user="root",group="slurm")
-            os.chmod(t,0o770)
     with (folder/"accounting.sql").open("rb") as sql:
         subprocess.run(["/usr/bin/mariadb"],stdin=sql,check=True)
     for ext in ("-wal","-shm"):
         (PRIVATE/("jobs.sqlite"+ext)).unlink(missing_ok=True)
     shutil.copy2(folder/"jobs.sqlite",PRIVATE/"jobs.sqlite")
-    cfg=json.loads((folder/"control.json").read_text()) if (folder/"control.json").exists() else {}
-    cfg["frozen"]=True
-    publish(CONTROL,json.dumps(cfg),0o600)
+    # Same-epoch recovery must not undo newer device drains or sharing policy.
+    if replacement:
+        cfg=recovery.target_control(folder)
+        publish(CONTROL,json.dumps(cfg),0o600)
     for f in (BASE/"grants").glob("[0-9]*"):
         f.unlink()
     OPEN.mkdir(exist_ok=True)
@@ -256,10 +288,12 @@ def restore(folder, replacement=None, apply=False, target_epoch=None):
     for path in (BASE/"admission").glob("user-*"):
         if path.read_text().split()[2]=="1":
             publish(OPEN/("open-"+path.name[5:]),"1\n")
+    recovery.verify_import(folder, m, replacement or snapshot)
     if replacement:
         recovery.finish(plan)
         return dict(restored=str(folder),epoch=plan["epoch"],frozen=True,maintenance=str(access.GATE))
-    return dict(restored=str(folder),frozen=True)
+    recovery.clear_pending()
+    return dict(restored=str(folder),frozen=True,maintenance=str(access.GATE),epoch=plan["epoch"])
 
 
 def audit_sample():
@@ -383,7 +417,7 @@ def main():
         sys.exit("管理操作需要 root 权限")
     action=args.action
     with contextlib.ExitStack() as stack:
-        if action in ("reset", "access", "direct", "restore"):
+        if action in ("reset", "access", "direct", "restore", "backup"):
             import reset
             install_lock=stack.enter_context((reset.REGISTRY/"lock").open("a"))
             fcntl.flock(install_lock,fcntl.LOCK_EX)
@@ -391,7 +425,7 @@ def main():
         fcntl.flock(lock,fcntl.LOCK_EX)
         config=json.loads(CONTROL.read_text()) if CONTROL.exists() else {}
         if (PRIVATE/"replacement.pending").exists() and action not in ("status","audit","report","accounts"):
-            raise ValueError("offline replacement incomplete, keep services stopped and rebuild empty target")
+            raise ValueError("offline recovery incomplete, keep services stopped and inspect recovery gate")
         if (PRIVATE/"reset.json").exists() and action not in ("reset","report","accounts","status","preview","audit","recall"):
             raise ValueError("请先完成 npu-job admin reset")
         if action in ("reset","restore","resume") and not access.scheduled():
@@ -448,19 +482,18 @@ def main():
                 raise ValueError("--portable requires --cold in scheduled mode")
             if args.keep_maintenance and not args.cold:
                 raise ValueError("--keep-maintenance requires --cold")
-            result=cold_backup(args.folder,args.keep_maintenance) if args.cold else backup(args.folder)
-            if args.portable:
-                import recovery
-                result["replacement_sha256"]=recovery.record(Path(args.folder).resolve(strict=True))
+            result=cold_backup(args.folder,args.keep_maintenance,args.portable) if args.cold else backup(args.folder)
         elif action=="restore":
             if args.replacement is not None and not re.fullmatch("[a-f0-9]{64}",args.replacement):
                 raise ValueError("invalid replacement SHA256")
-            if (args.source_offline or args.target_epoch is not None or args.apply) and not args.replacement:
-                raise ValueError("specify --replacement SHA256 for a new host")
-            if args.apply and not args.source_offline:
+            if args.snapshot and (args.replacement or not re.fullmatch("[a-f0-9]{64}",args.snapshot)):
+                raise ValueError("specify one valid snapshot digest")
+            if args.source_offline and not args.replacement:
+                raise ValueError("--source-offline is for replacement only")
+            if args.apply and args.replacement and not args.source_offline:
                 raise ValueError("isolate the old controller and confirm --source-offline")
-            result=restore(args.folder,args.replacement,args.apply,args.target_epoch)
-            if args.replacement and not args.apply:
+            result=restore(args.folder,args.replacement,args.apply,args.target_epoch,args.snapshot)
+            if not args.apply:
                 print(json.dumps(result,ensure_ascii=False,indent=2))
                 return
         elif action in ("pause","resume","drain","undrain"):

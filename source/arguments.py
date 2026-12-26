@@ -98,9 +98,10 @@ def admin_commands(parser):
     backup.add_argument("--portable", action="store_true", help="为同配置替换机生成离线核对清单，需 --cold")
     restore = add(group, "restore", "从冷备份离线恢复已排空的站点")
     restore.add_argument("--replacement", metavar="SHA256", help="仅在空白替换机验证冷备清单，默认预览")
-    restore.add_argument("--target-epoch", help="确认预览返回的空目标批次")
+    restore.add_argument("--target-epoch", help="确认预览返回的目标批次")
+    restore.add_argument("--snapshot", metavar="SHA256", help="同批次恢复时核对冷备摘要，默认只预览")
     restore.add_argument("--source-offline", action="store_true", help="确认原控制器已隔离")
-    restore.add_argument("--apply", action="store_true", help="执行替换机恢复，保持暂停和维护门")
+    restore.add_argument("--apply", action="store_true", help="确认执行离线恢复，保持暂停和维护门")
     restore.add_argument(
         "folder", metavar="DIR", help="root 所有的私有冷备份目录")
 

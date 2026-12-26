@@ -217,22 +217,30 @@ class ColdSnapshot(unittest.TestCase):
             (root/"node/active").mkdir(parents=True)
             gate=root/"admission/maintenance"
             gate.write_text("external maintenance\n")
-            (root/"queue.json").write_text('{"jobs":[],"frozen":true}')
+            import reset
+            (root/"admission/tickets").mkdir()
+            (root/"queue.json").write_text(admin.json.dumps(dict(jobs=[],frozen=True,at=admin.time.time(),epoch="test")))
+            stack.enter_context(patch.object(admin,"current_epoch",return_value="test"))
+            stack.enter_context(patch.object(reset,"schema"))
             for field in ("BASE", "RUN", "PRIVATE"):
                 stack.enter_context(patch.object(admin,field,root))
             stack.enter_context(patch.object(a,"match_gate",side_effect=lambda p:gate.read_text()))
             stack.enter_context(patch.object(a,"drained"))
-            stack.enter_context(patch.object(admin,"cmd",return_value=""))
+            cmd=stack.enter_context(patch.object(admin,"cmd",side_effect=lambda name,*a:"DBD Agent queue size: 0" if name=="sdiag" else ""))
             stack.enter_context(patch.object(admin,"native_controller_active",return_value=False))
             backup=stack.enter_context(patch.object(admin,"backup",return_value="ok"))
             self.assertEqual(admin.cold_backup("folder","saved"),"ok")
+            with patch.object(admin,"cmd",side_effect=lambda n,*a:"DBD Agent queue size: 1" if n=="sdiag" else ""):
+                with self.assertRaisesRegex(ValueError,"pending accounting"):
+                    admin.cold_backup("folder","saved")
+            backup.assert_called_once_with("folder",cold=True,portable=False)
             with self.assertRaises(ValueError):
                 admin.cold_backup("folder")
             backup.side_effect=OSError("snapshot interrupted")
             with self.assertRaises(OSError):
                 admin.cold_backup("folder","saved")
             self.assertEqual(gate.read_text(),"external maintenance\n")
-            backup.side_effect=lambda *args:gate.write_text("another operation\n")
+            backup.side_effect=lambda *args,**kwargs:gate.write_text("another operation\n")
             with self.assertRaisesRegex(ValueError,"changed"):
                 admin.cold_backup("folder","saved")
             self.assertEqual(gate.read_text(),"another operation\n")

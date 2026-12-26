@@ -243,7 +243,9 @@ def report(s):
     blocked = sharing(SITE)
     if s["require_shared"] and blocked:
         problems.append("driver sharing not confirmed")
-    return dict(schema=1, mode=marker(), roster=s["roster"], applied=s["applied"], actual_uids=actual,
+    allocation_policy = read(CONTROL).get("require_shared",False) if CONTROL.exists() else None
+    return dict(schema=1, allocation_requires_shared=allocation_policy,
+                mode=marker(), roster=s["roster"], applied=s["applied"], actual_uids=actual,
                 pending=bool(s.get("pending")), require_shared=s["require_shared"],
                 sharing_unconfirmed=blocked, maintenance=GATE.exists(), healthy=not problems, problems=problems)
 

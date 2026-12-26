@@ -588,11 +588,19 @@ class Install:
                 if self.path("/var/lib/npu-job-scheduler/private/jobs.sqlite").exists() and backend.ok("rpm","-q",RPM_NAME):
                     sys.path.insert(0,LIB)
                     from admin import backup
-                    if not (archive/"cold/manifest.json").exists():
-                        if (archive/"cold").exists(): (archive/"cold").rename(archive/("incomplete-"+str(time.time_ns())))
-                        meta=backup(archive/"cold")
-                        if not meta["cold"] or meta["jobs"] or meta["active"]: raise ValueError("snapshot is not drained/cold")
-                    (archive/"cold/admission/maintenance").unlink(missing_ok=True)
+                    from recovery import contents
+                    cold=archive/"cold"
+                    # Only the installer which fenced and stopped this instance can
+                    # request an offline snapshot without stopping a live controller.
+                    if not (cold/"replacement.json").exists():
+                        if cold.exists(): cold.rename(archive/("incomplete-"+str(time.time_ns())))
+                        backup(cold,cold=True)
+                    meta=read(cold/"manifest.json")
+                    if not meta["cold"] or meta["jobs"] or meta["active"] or (cold/"admission/maintenance").exists():
+                        raise ValueError("snapshot is not drained/cold")
+                    if not starting and (not (cold/"replacement.json").is_file() or
+                            read(cold/"replacement.json")["files"]!=contents(cold)):
+                        raise ValueError("missing or inconsistent removal snapshot")
             elif self.live:
                 if backend.ok("systemctl","is-active","--quiet","npu-job-web.service"): backend.run("systemctl","stop","npu-job-web.service")
                 if backend.ok("systemctl","is-enabled","--quiet","npu-job-web.service"): backend.run("systemctl","disable","npu-job-web.service")
@@ -666,6 +674,8 @@ def main():
         if args.action=="inventory": return m or dict(installed=False)
         if args.action not in ("verify","preflight") and manager.path("/var/lib/npu-job-scheduler/private/reset.json").exists():
             raise ValueError("complete npu-job admin reset before changing this installation")
+        if args.action not in ("verify","preflight") and os.path.lexists(manager.path("/var/lib/npu-job-scheduler/private/replacement.pending")):
+            raise ValueError("incomplete offline recovery, keep maintenance in place")
         if args.action=="prepare-access":
             from direct import prepare
             return prepare(manager, m, args, atomic, signature, read)

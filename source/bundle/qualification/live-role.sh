@@ -126,7 +126,7 @@ scancel "$j"
 for i in {1..40}; do npu-job queue --json | python3 -c 'import json,sys;sys.exit(bool(json.load(sys.stdin)["jobs"]))' && break; sleep .25; done
 out=$(./npu-job-site remove); echo "$out"
 arc=$(echo "$out" | python3 -c 'import sys,json;print(json.load(sys.stdin)["archive"])')
-test -s "$arc/cold/jobs.sqlite" && test -s "$arc/state.tar" && test -s "$arc/accounting.sql"
+test -s "$arc/cold/replacement.json" && test -s "$arc/cold/jobs.sqlite" && test -s "$arc/state.tar" && test -s "$arc/accounting.sql"
 test ! -e "$arc/cold/admission/maintenance"
 if rpm -q slurm-npu-job; then exit 1; fi
 test ! -e /etc/slurm/slurm.conf && test ! -e /usr/local/bin/npu-job && test ! -e /var/lib/npu-job-scheduler && test ! -e /opt/npu-job-slurm/25.11.9

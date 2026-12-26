@@ -47,6 +47,8 @@ npu-job admin recall JOBID
 
 对于要求多个执行环境共用同一分配的 CANN 站点，可在暂停分配并排空时运行 `npu-job admin sharing-check on`。它只设置本站检查，保存在后端 `private/control.json`，默认关闭。不会修改驱动。启用前确认 `/proc/uda/udevice` 中每个就绪的本地实体都有可解析的共享标记，包括空闲设备。核对 `device-health`、`admin audit` 和 `queue --json` 后再恢复分配。若配置或驱动版本无法提供这些字段，请先验证适配方式。
 
+模式切换的 --require-shared 和每次分配的 sharing-check 各自独立。admin access 的 require_shared 和 allocation_requires_shared 分别报告两者。需要持续保护时，分别核对切换和发放两层，不能从其中一项推断另一项。
+
 开启后，调度器暂时排除无法确认共享的 Device，节点在接单前再次核验。队列的 `sharing_blocks` 按 Device 标记原因。故障消失后自动恢复候选，人工 `drain` 仍然有效，已有作业不因此被终止。最后一次核验后驱动仍可能变化。更改驱动前必须进入维护窗口。关闭检查需先暂停并执行 `npu-job admin sharing-check off`。回退到不识别该检查的版本时，保持外部维护限制，逐项核对驱动配置。
 
 交还时若 `release_blocker` 是 `tasks_remaining`，检查该步残留任务。`driver_process` 表示目标设备上仍有未排除的驱动进程，`cgroup_unverified` 或 `driver_unverified` 表示无法核实。节点在有限时间内重试，复查用户进程树后才写交还回执。若交还回执已持久化且进程在移除活动租约前中断，重试时逐字段比对原租约，完全一致才完成清理。核验不通过时保留租约，Slurm 也可能排空整个节点。不要仅凭采样清除租约、恢复节点或重置驱动。
@@ -86,15 +88,18 @@ npu-job admin backup --cold /var/backups/npu-job/自选新目录
 npu-job admin resume
 ```
 
-冷快照在复制原生作业状态前短暂停止 slurmctld，使最后的 JobID 和终态落盘，再启动原控制器。恢复一个已排空的冷快照时，先保留需要的现状，停止这组调度服务，保留 MariaDB 和 MUNGE，按下列顺序操作。
+普通在线备份即使恰逢控制器停止也不能用于完整恢复。冷备先检查全队列、冻结时间、授权、票据及 DBD 待写消息。保存 snapshot_sha256 到受保护的独立记录。摘要必须来自可信源。调度模式的冷备可同批次恢复，只有 --portable 备份可用于替换机。旧版迁移备份只交对应版本的专项恢复流程。冷快照在复制原生作业状态前短暂停止 slurmctld，使最后的 JobID 和终态落盘，再启动原控制器。恢复一个已排空的冷快照时，先保留需要的现状，停止这组调度服务，保留 MariaDB 和 MUNGE，按下列顺序操作。
 
 ```bash
 systemctl stop npu-job-scheduler slurmd slurmctld slurmdbd npu-job-watchdog
-npu-job admin restore /var/backups/npu-job/待恢复目录
+npu-job admin restore "$DIR"
+# 在核对目标批次、冷备摘要、原件备份和预览结果后单独执行
+npu-job admin restore "$DIR" --snapshot "$SHA256" --target-epoch "$EPOCH" --apply
 systemctl start slurmdbd npu-job-watchdog slurmctld slurmd npu-job-scheduler
 npu-job admin audit
-npu-job admin resume
 ```
+
+同批次预览核对身份、配置、准入、账本事件前缀、原生序号、作业数量及作业和作业步表校验值。按主键顺序逐行核对，忽略控制器重启会刷新的作业表 mod_time。校验期间临时文件按较大表每行约 65 字节预留。目标的两张表都为空时允许恢复，仍有记录时必须完整匹配。若只剩部分记录，先保全现场，在隔离副本核对差异。已有维护门、活动授权、更新的目标历史或不确定状态阻止恢复。预览不能证明外部状态一致，执行前保全完整目标。执行会写入独立维护门及 private/replacement.pending，保留主机权限、本机准入、当前停发设备清单和共享检查设置。导入后复核 SQLite、原生记录数、两张表的校验值、冻结和维护门。失败或中断保持停服，核对原现场及回退点，禁止直接删除 pending 或重复导入。成功后仍暂停。管理员分别核对原生记账、权限、服务和当前批次，确认 pending 已消失且门内容恰为本次 offline replacement 加对应摘要后，才可单独撤门并恢复发放。
 
 ## 替换已隔离的单机控制器
 
@@ -120,7 +125,7 @@ npu-job admin restore "$DIR" --replacement "$SHA256"
 npu-job admin restore "$DIR" --replacement "$SHA256" --target-epoch "$TARGET_EPOCH" --source-offline --apply
 ```
 
-恢复采用原批次、原控制器状态、原计费、队列历史和账户准入。新机保留自己的节点和设备基线，不继承直用名单及租约。跨数据库和文件系统的替换无法整体原子提交。执行期间会写 `private/replacement.pending` 和持久维护门。失败或断电后隔离目标，保留故障证据并重新建立空目标。不要直接删除 pending 或继续放行。
+恢复采用原批次、原控制器状态、原计费、队列历史和账户准入。新机保留自己的节点和设备基线，不继承直用名单及租约。替换目标若有准入票据、作业或作业步历史会拒绝接管。两端停发设备取并集，两项共享检查分别沿用两端中更严格的设置。核查后方可单独放宽。跨数据库和文件系统的替换无法整体原子提交。执行期间会写 `private/replacement.pending` 和持久维护门。失败或断电后隔离目标，保留故障证据并重新建立空目标。不要直接删除 pending 或继续放行。
 
 成功后仍冻结且保留维护门。按前节启动服务，核对 epoch、账户、序号、历史、设备、提交阻断、队列和审计。确认 pending 不存在、维护门路径与返回值一致、属主与模式正确，且内容严格等于 `offline replacement: ` 加本次摘要和一个换行。仅在原机仍隔离、检查通过且确认接管时移除本次创建的门，再单独执行 `npu-job admin resume`。出现其他维护门或检查失败时保持隔离。首次接受新写入后不能直接回切旧快照。
 

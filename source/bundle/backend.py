@@ -250,9 +250,14 @@ def fence(token):
             if run(BIN+"/squeue","-a","-h","-o","%i") or list(Path(BASE+"/private/node/active").glob("[0-9]*")):
                 raise ValueError("jobs remain: wait for the queue and device leases to drain, then retry")
             q=json.loads(Path("/run/npu-job-scheduler/queue.json").read_text())
-            if q["jobs"] or time.time()-q["at"]>8: raise ValueError("wait for a fresh empty scheduler snapshot")
+            if q["jobs"] or not 0<=time.time()-q["at"]<=8: raise ValueError("wait for a fresh empty scheduler snapshot")
+            if any(Path(BASE+"/grants").glob("[0-9]*")) or any(Path(BASE+"/admission/tickets").iterdir()):
+                raise ValueError("grants or admission tickets remain")
+            if not re.search(r"DBD Agent queue size:\s+0\b",run(BIN+"/sdiag")):
+                raise ValueError("pending accounting messages")
         except BaseException:
-            gate.unlink(missing_ok=True)
+            if gate.is_file() and gate.read_text()==content:
+                gate.unlink()
             raise
 
 def check_state_mounts(paths):
