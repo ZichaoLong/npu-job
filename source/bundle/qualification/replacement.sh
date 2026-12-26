@@ -18,6 +18,10 @@ h=$(python3 -c 'import json;print(json.load(open("/root/result"))["replacement_s
 [[ "$h" = "$(sha256sum "$src/replacement.json" | cut -d' ' -f1)" ]]
 # A target-side device drain after the snapshot must survive recovery.
 npu-job admin drain 0
+for i in {1..30}; do
+    npu-job queue --json | python3 -c 'import json,sys; assert 0 in json.load(sys.stdin)["offline"]' && break
+    sleep 1
+done
 cp "$base/private/control.json" /root/paused-control
 # Same-epoch recovery has separate admission constraints. Never move an independent gate.
 systemctl stop npu-job-scheduler slurmd slurmctld slurmdbd npu-job-watchdog
@@ -34,14 +38,16 @@ grep -q 'divergent native job or step' /root/reject
 test ! -e "$gate"
 mariadb -e "UPDATE $table SET id_user=id_user-1, mod_time=mod_time+1"
 echo NATIVE_DIVERGENCE_RESULT=0
-npu-job admin restore "$src"
+npu-job admin restore "$src" | python3 -c 'import json,sys; assert json.load(sys.stdin)["retained_observations"]["count"]>0'
+sha256sum "$base/private/jobs.sqlite" > /root/paused-ledger
+if [[ -f $base/private/jobs.sqlite-wal ]]; then sha256sum "$base/private/jobs.sqlite-wal" >> /root/paused-ledger; fi
 test ! -e "$gate"
 test ! -e "$base/private/replacement.pending"
 if npu-job admin restore "$src" --target-epoch "$old" --apply; then exit 1; fi
 test ! -e "$gate"
 npu-job admin restore "$src" --snapshot "$h" --target-epoch "$old" --apply
 printf 'offline replacement: %s\n' "$h" | cmp - "$gate"
-cmp "$src/jobs.sqlite" "$base/private/jobs.sqlite"
+sha256sum --quiet -c /root/paused-ledger
 cmp /root/paused-control "$base/private/control.json"
 systemctl start slurmdbd npu-job-watchdog slurmctld slurmd npu-job-scheduler
 sleep 5

@@ -145,6 +145,31 @@ class Replacement(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'newer'):
             r.verify_prefix(src, dst)
 
+    def test_heartbeat_on_a_fully_paused_target(self):
+        src, dst = self.source/'jobs.sqlite', self.target/'private/jobs.sqlite'
+        for f in (src,dst):
+            with contextlib.closing(sqlite3.connect(f)) as db:
+                db.execute('drop table event')
+                db.execute('create table event(seq integer primary key, at real, kind text, job text, data text)')
+                db.execute("insert into event values(1,1,'release','1','{}')")
+                db.commit()
+        self.assertIsNone(r.verify_prefix(src,dst))
+        with contextlib.closing(sqlite3.connect(dst)) as db:
+            data=dict(groups={},reservations={},idle={'drained':1,'paused':r.SITE['devices']-1})
+            db.execute("insert into event values(2,2,'observation','-',?)",(json.dumps(data),))
+            db.commit()
+            self.assertEqual(r.verify_prefix(src,dst)['count'],1)
+            for bad in [dict(data,groups={'waiting':1}),dict(data,idle={'paused':1}),dict(data,idle={'no_demand':r.SITE['devices']})]:
+                db.execute("update event set data=? where seq=2",(json.dumps(bad),))
+                db.commit()
+                with self.assertRaisesRegex(ValueError,'activity'):
+                    r.verify_prefix(src,dst)
+            db.execute("update event set data=? where seq=2",(json.dumps(data),))
+            db.execute("insert into event values(3,3,'submit','8','{}')")
+            db.commit()
+            with self.assertRaisesRegex(ValueError,'newer'):
+                r.verify_prefix(src,dst)
+
     def test_diverged_native_steps_even_with_equal_job_counts(self):
         import subprocess
         def cols(query):

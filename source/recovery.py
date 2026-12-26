@@ -93,7 +93,7 @@ def validate(root, expected, target, slurm, target_identity, version, *, same=Fa
                 require(not db.execute("SELECT 1 FROM event WHERE kind='submit' LIMIT 1").fetchone()
                         and not state['usage'] and not state.get('start_age_history'), 'target is not empty')
     if same:
-        verify_prefix(root/'jobs.sqlite', target/'private/jobs.sqlite')
+        d['observations'] = verify_prefix(root/'jobs.sqlite', target/'private/jobs.sqlite')
     return d
 
 
@@ -104,8 +104,24 @@ def verify_prefix(source, target):
             db = stack.enter_context(contextlib.closing(sqlite3.connect(path.resolve().as_uri()+flags, uri=True)))
             return iter(db.execute('SELECT * FROM event ORDER BY rowid'))
         saved = events(source, '?mode=ro&immutable=1')
+        extra = 0
+        h = hashlib.sha256()
         for row in events(target, '?mode=ro'):
-            require(row == next(saved, None), 'target has newer or different history')
+            original = next(saved, None)
+            if original is not None:
+                require(row == original, 'target has newer or different history')
+                continue
+            # A paused controller still records observations every minute and
+            # immediately on drain. Do not lose that history or admit new work.
+            require(len(row)==5 and row[2:4]==('observation','-'), 'target has newer or different history')
+            data = json.loads(row[4])
+            idle = data['idle']
+            require(data['groups']=={} and data['reservations']=={} and
+                    set(idle)<= {'paused','drained'} and all(type(n) is int and n>0 for n in idle.values())
+                    and sum(idle.values())==SITE['devices'], 'target activity after snapshot')
+            h.update(json.dumps(row).encode()+b'\n')
+            extra += 1
+        return dict(count=extra,sha256=h.hexdigest()) if extra else None
 
 
 def native_history():
@@ -228,7 +244,7 @@ def sync_dir(path):
         os.close(fd)
 
 
-def verify_import(folder, metadata, expected):
+def verify_import(folder, metadata, expected, observations=None):
     import reset
     require(access.GATE.read_bytes()==('offline replacement: '+expected+'\n').encode()
             and (BASE/'private/replacement.pending').read_text().strip()==expected,
@@ -236,7 +252,11 @@ def verify_import(folder, metadata, expected):
     reset.schema(reset.DB)
     require(reset.accounting_count()==metadata['accounting'], 'native accounting count changed')
     require(native_history()==metadata['job_tables'], 'native job or step history changed')
-    require(digest(BASE/'private/jobs.sqlite')==digest(folder/'jobs.sqlite'), 'ledger copy failed')
+    if observations:
+        require(verify_prefix(folder/'jobs.sqlite',BASE/'private/jobs.sqlite')==observations,
+                'paused observations changed during recovery')
+    else:
+        require(digest(BASE/'private/jobs.sqlite')==digest(folder/'jobs.sqlite'), 'ledger copy failed')
     require(access.read(access.CONTROL)['frozen'], 'pause missing')
     # Offline controller spool and SQLite must reach storage before the fence is lifted.
     os.sync()

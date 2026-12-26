@@ -252,6 +252,7 @@ def restore(folder, replacement=None, apply=False, target_epoch=None, snapshot=N
         plan=recovery.same_epoch(folder,snapshot,cmd("scontrol","--version").strip())
         if not apply:
             return dict(replace=False,verified=True,target_epoch=plan["epoch"],snapshot=plan["snapshot"],
+                        retained_observations=plan["observations"],
                         requires="--snapshot SHA256 --target-epoch EPOCH --apply")
         if not snapshot or target_epoch != plan["epoch"]:
             raise ValueError("confirm --snapshot and --target-epoch from preview")
@@ -273,9 +274,11 @@ def restore(folder, replacement=None, apply=False, target_epoch=None, snapshot=N
         subprocess.run(["cp","-a",str(folder/name),str(dst)],check=True)
     with (folder/"accounting.sql").open("rb") as sql:
         subprocess.run(["/usr/bin/mariadb"],stdin=sql,check=True)
-    for ext in ("-wal","-shm"):
-        (PRIVATE/("jobs.sqlite"+ext)).unlink(missing_ok=True)
-    shutil.copy2(folder/"jobs.sqlite",PRIVATE/"jobs.sqlite")
+    observations=None if replacement else plan["observations"]
+    if not observations:
+        for ext in ("-wal","-shm"):
+            (PRIVATE/("jobs.sqlite"+ext)).unlink(missing_ok=True)
+        shutil.copy2(folder/"jobs.sqlite",PRIVATE/"jobs.sqlite")
     # Same-epoch recovery must not undo newer device drains or sharing policy.
     if replacement:
         cfg=recovery.target_control(folder)
@@ -288,12 +291,13 @@ def restore(folder, replacement=None, apply=False, target_epoch=None, snapshot=N
     for path in (BASE/"admission").glob("user-*"):
         if path.read_text().split()[2]=="1":
             publish(OPEN/("open-"+path.name[5:]),"1\n")
-    recovery.verify_import(folder, m, replacement or snapshot)
+    recovery.verify_import(folder, m, replacement or snapshot, observations)
     if replacement:
         recovery.finish(plan)
         return dict(restored=str(folder),epoch=plan["epoch"],frozen=True,maintenance=str(access.GATE))
     recovery.clear_pending()
-    return dict(restored=str(folder),frozen=True,maintenance=str(access.GATE),epoch=plan["epoch"])
+    return dict(restored=str(folder),frozen=True,maintenance=str(access.GATE),epoch=plan["epoch"],
+                retained_observations=observations)
 
 
 def audit_sample():
